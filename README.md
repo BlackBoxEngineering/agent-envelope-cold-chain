@@ -76,7 +76,7 @@ API keys provide access to the hosted service. They are not authority.
 
 ## Live demonstration
 
-Press **Start system**, choose a mode and optional break point in **Execution and recovery lab**, then select an operational event. Selecting an event explicitly loads its incident temperature and issues a new command; it is not passive sensor monitoring. There is no background cooling or automatic repair timer. Dispatching a contractor does not restore refrigeration; **Authorised recovery** is a separate, explicitly issued control command.
+Press **Start system**, choose a mode and optional break point in **Execution and recovery lab**, then select an operational event. Selecting an event explicitly loads its incident temperature and issues a new command. A normal threshold alert leaves refrigeration running, so the simulated temperature visibly settles back towards 4°C. In the default compressor-fault flow, an authorised dispatch is followed by a separately issued site-engineer recovery command. The correct-but-unauthorised monitor attempt is first denied and recorded, then escalates through that same separate engineer authority. Neither dispatch nor correct knowledge grants control: recovery has its own authority, admission, execution receipt and evidence entry. Selecting a break point disables the automatic follow-on so the stored command can be inspected and resumed manually.
 
 The SDK checks the signed record and time window. The cold-chain client binds the actual operation, store, zone, value and unit to the signed envelope instead of trusting caller-supplied resource labels. It separately checks a current, versioned local legitimacy policy and remaining uses. **Suspend local legitimacy** changes this local policy only; it does not revoke hosted records or update portal legitimacy. Hosted mode additionally requires the backend's current verification decision.
 
@@ -148,7 +148,7 @@ The chain also records only what arrived. It does not prove that a temperature r
 - **Normal alert:** authorised monitoring raises an engineer alert.
 - **Compressor fault:** bounded maintenance authority dispatches the approved contractor.
 - **50°C attack:** an unknown signer attempts forced high-temperature defrost. The command is denied and added to the local evidence chain.
-- **Correct, no authority:** a read-only monitor proposes the correct 4°C value but cannot issue a control command.
+- **Correct, no authority:** a read-only monitor proposes the correct 4°C value and is denied; the demo then issues a separate site-engineer recovery command.
 - **Authorised recovery:** the site engineer restores the safe setpoint; admission and completion are recorded separately.
 - **Scope breakout attempt:** a known site-engineer signer requests an eight-hour defrost cycle while presenting the permitted one-hour resource label. The client projects the actual value to `duration:8h`, which does not match its immutable `duration:1h` Action Envelope. SDK signature verification passes, but the client scope adapter denies execution.
 

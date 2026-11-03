@@ -82,6 +82,25 @@ test("resuming an old alert does not undo a later authorised temperature change"
   assert.equal(entry(f, alert).effectCount, 1);
 });
 
+test("the simulated refrigeration loop cools telemetry without consuming another command", async () => {
+  const f = fixture();
+  const id = await f.executor.queue("normal");
+  await f.executor.run(id);
+  assert.equal(f.executor.snapshot().temperature, 7.8);
+  assert.equal(await f.executor.coolStep(), 7.6);
+  assert.equal(entry(f, id).effectCount, 1);
+  assert.equal(f.executor.snapshot().ledger.length, 1);
+});
+
+test("a denied remote attack cannot alter the current temperature merely by arriving", async () => {
+  const f = fixture();
+  await f.executor.queue("normal");
+  assert.equal(f.executor.snapshot().temperature, 7.8);
+  const attack = await f.executor.queue("attack");
+  assert.equal((await f.executor.run(attack)).decision, "denied");
+  assert.equal(f.executor.snapshot().temperature, 7.8);
+});
+
 for (const fault of ["before-read", "after-read"]) test(fault + " resumes the SAME command after restart", async () => {
   const f = fixture();
   const id = await f.executor.queue("normal");

@@ -44,6 +44,10 @@ import { createExecutor } from "./coldChainExecutor.js";
 
 const viewIds = new Set(["run", "authority", "evidence", "setup"]);
 const VIEW_KEY = "agent-envelope-cold-chain:view";
+const incidentScenarios = [
+  ...scenarios.filter(item => item.id !== "authorised-recovery"),
+  scenarios.find(item => item.id === "authorised-recovery"),
+].filter(Boolean);
 
 function initialView() {
   const requested = new URLSearchParams(window.location.search).get("view");
@@ -75,6 +79,7 @@ function App() {
   const [mode, setMode] = useState("offline");
   const [fault, setFault] = useState("none");
   const [validityMs, setValidityMs] = useState(300_000);
+  const [engineerVisit, setEngineerVisit] = useState(null);
   const [hostedConfig, setHostedConfig] = useState(() => initialHostedConfig());
   const timers = useRef(new Set());
   const active = snapshot.commands[activeId];
@@ -103,12 +108,29 @@ function App() {
     timers.current.forEach(timer => window.clearTimeout(timer));
     timers.current.clear();
   }
+  function schedule(callback, delay) {
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer);
+      callback();
+    }, delay);
+    timers.current.add(timer);
+  }
   useEffect(() => () => clearScheduledWork(), []);
   useEffect(() => {
     const refresh = () => { try { setSnapshot(executor.current.snapshot()); } catch (error) { setClientError(error.message); } };
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
   }, []);
+  useEffect(() => {
+    if (!running || phase !== "monitoring" || scenarioId !== "normal") return undefined;
+    let cancelled = false;
+    const interval = window.setInterval(() => {
+      void executor.current.coolStep()
+        .then(() => { if (!cancelled) setSnapshot(executor.current.snapshot()); })
+        .catch(error => { if (!cancelled) setClientError(error.message); });
+    }, 900);
+    return () => { cancelled = true; window.clearInterval(interval); };
+  }, [running, phase, scenarioId]);
   function sync(id = activeId) {
     const state = executor.current.snapshot();
     setSnapshot(state);
@@ -116,7 +138,7 @@ function App() {
     if (state.commands[id]) setScenarioId(state.commands[id].packet.scenario.id);
     return state.commands[id]?.lastResult;
   }
-  async function perform(work) {
+  async function perform(work, { settle = true } = {}) {
     clearScheduledWork();
     setClientError("");
     setPhase("verifying");
@@ -124,22 +146,52 @@ function App() {
       const id = await work();
       const next = sync(id);
       setPhase(next?.decision === "denied" ? "denied" : next?.executionStatus === "completed" ? "allowed" : "monitoring");
+      if (settle) schedule(() => setPhase("monitoring"), 700);
+      return { id, result: next };
     } catch (error) {
       setClientError(error.message);
       try { sync(executor.current.snapshot().order[0] ?? ""); } catch {}
       setPhase("monitoring");
+      return null;
     }
-    const timer = window.setTimeout(() => { timers.current.delete(timer); setPhase("monitoring"); }, 700);
-    timers.current.add(timer);
   }
   function selectScenario(id) {
     if (!running || phase === "verifying") return;
+    setEngineerVisit(null);
     setScenarioId(id);
+    const automaticRecovery = ["compressor", "correct-but-unauthorised"].includes(id) && fault === "none";
     void perform(async () => {
       const commandId = await executor.current.queue(id, { mode, validityMs });
       setActiveId(commandId);
       await executor.current.run(commandId, { fault, config: hostedConfig });
       return commandId;
+    }, { settle: !automaticRecovery }).then(completed => {
+      const shouldRecover = id === "compressor"
+        ? completed?.result?.executionStatus === "completed"
+        : completed?.result?.decision === "denied" && completed.result.evidence.reasonCode === "authority.operation_denied";
+      if (!automaticRecovery || !shouldRecover) {
+        if (automaticRecovery) schedule(() => setPhase("monitoring"), 700);
+        return;
+      }
+      setEngineerVisit("called");
+      schedule(() => {
+        setPhase("recovering");
+        setEngineerVisit("arrived");
+        setScenarioId("authorised-recovery");
+        schedule(() => {
+          setEngineerVisit("repairing");
+          schedule(() => {
+            void perform(async () => {
+              const recoveryId = await executor.current.queue("authorised-recovery", { mode, validityMs });
+              setActiveId(recoveryId);
+              await executor.current.run(recoveryId, { config: hostedConfig });
+              return recoveryId;
+            }).then(recovery => {
+              setEngineerVisit(recovery?.result?.executionStatus === "completed" ? "departed" : "blocked");
+            });
+          }, 900);
+        }, 1200);
+      }, 1200);
     });
   }
   function resume() {
@@ -175,7 +227,7 @@ function App() {
     clearScheduledWork();
     await executor.current.reset();
     setSnapshot(executor.current.snapshot());
-    setActiveId(""); setScenarioId("normal"); setRunning(false); setPhase("paused"); setClientError("");
+    setActiveId(""); setScenarioId("normal"); setRunning(false); setPhase("paused"); setClientError(""); setEngineerVisit(null);
   }
   function startSystem() { setRunning(true); setPhase("monitoring"); }
   const controls = {
@@ -197,6 +249,7 @@ function App() {
           running={running}
           temperature={temperature}
           phase={phase}
+          engineerVisit={engineerVisit}
           hosted={{
             config: hostedConfig,
             state: hostedState,
@@ -317,16 +370,15 @@ function Toolbar({ view, running, onStart, onViewChange, onReset }) {
   );
 }
 
-function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperature, phase, hosted, controls, onStart, onSelectScenario }) {
+function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperature, phase, engineerVisit, hosted, controls, onStart, onSelectScenario }) {
   const busy = running && phase !== "monitoring";
   return (
     <section className="workspace">
       <aside className="side-panel left-panel">
-        <ExecutionControls controls={controls} busy={phase === "verifying"} running={running} />
         <section className="panel scenario-panel">
           <PanelHeading icon={AlertTriangle} eyebrow="Incident feed" title="Try an operational event" />
           <div className="scenario-list">
-            {scenarios.map((item, index) => (
+            {incidentScenarios.map((item, index) => (
               <button
                 key={item.id}
                 className={scenarioId === item.id ? "active" : ""}
@@ -341,6 +393,7 @@ function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperatu
             ))}
           </div>
         </section>
+        <ExecutionControls controls={controls} busy={phase === "verifying"} running={running} />
 
         <section className="panel proposed-command">
           <PanelHeading icon={ServerCog} eyebrow="Pending" title="Proposed command" />
@@ -367,6 +420,7 @@ function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperatu
       <div className="center-panel">
         <AuthorityFlow result={result} phase={phase} running={running} />
         <ColdRoom scenario={scenario} result={result} temperature={temperature} phase={phase} running={running} />
+        <EngineerVisit status={engineerVisit} />
         <DecisionTimeline ledger={ledger} />
       </div>
 
@@ -376,6 +430,35 @@ function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperatu
         <EvidenceCard result={result} />
         <HostedRecordsPanel hosted={hosted} />
       </aside>
+    </section>
+  );
+}
+
+function EngineerVisit({ status }) {
+  if (!status) return null;
+  const steps = ["called", "arrived", "repairing", "departed"];
+  const current = status === "blocked" ? 2 : steps.indexOf(status);
+  const copy = {
+    called: ["Engineer called", "The site engineer has been dispatched with separate recovery authority."],
+    arrived: ["Engineer arrived on site", "The engineer is inspecting the failed refrigeration control."],
+    repairing: ["Engineer restoring refrigeration", "The separately signed 4°C recovery command is being checked and applied."],
+    departed: ["Engineer fixed refrigeration and left site", "The safe setpoint is restored, the completion receipt is stored, and the engineer has signed off."],
+    blocked: ["Engineer could not complete the repair", "Recovery authority was not admitted. The engineer left without changing the controls."],
+  }[status];
+  return (
+    <section className={`engineer-visit ${status}`} aria-live="polite">
+      <div className="engineer-visit-heading">
+        <UserRoundCheck size={24} />
+        <div><span>Site engineer visit</span><h2>{copy[0]}</h2><p>{copy[1]}</p></div>
+      </div>
+      <ol>
+        {["Called", "Arrived", "Fixed", "Left site"].map((label, index) => (
+          <li key={label} className={index < current || status === "departed" ? "complete" : index === current ? "current" : "pending"}>
+            {index < current || status === "departed" ? <Check size={15} /> : <span>{index + 1}</span>}
+            <strong>{label}</strong>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }

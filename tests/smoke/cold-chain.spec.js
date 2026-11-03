@@ -41,22 +41,32 @@ test("separates correct knowledge from control authority", async ({ page }) => {
   await page.getByRole("button", { name: /Correct, no authority/i }).click();
   await expect(page.getByRole("heading", { name: "Denied" })).toBeVisible();
   await expect(page.getByText("authority.operation_denied", { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: /Authorised recovery/i }).click();
-  await expect(page.getByRole("heading", { name: "Allowed" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Authorising recovery" })).toBeVisible({ timeout: 4000 });
+  await expect(page.locator(".timeline-heading > strong")).toHaveText("2 entries", { timeout: 5000 });
   await expect(page.getByText("Completed in simulator")).toBeVisible();
   await expect(page.locator(".temperature-stack > strong")).toHaveText(/^4\.0°C$/);
+  await expect(page.getByRole("heading", { name: "Engineer fixed refrigeration and left site" })).toBeVisible();
+  await expect(page.locator(".engineer-visit li.complete")).toHaveCount(4);
 });
 
-test("fault recovery requires a separately issued command instead of a scripted timer", async ({ page }) => {
+test("compressor fault dispatches help and then runs separately authorised recovery", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Start system" }).click();
   await page.getByRole("button", { name: /Compressor fault/i }).click();
   await expect(page.locator(".timeline-heading > strong")).toHaveText("1 entries");
   await expect(page.locator(".temperature-stack > strong")).toHaveText("9.2°C");
-  await page.getByRole("button", { name: /Authorised recovery/i }).click();
-  await expect(page.locator(".timeline-heading > strong")).toHaveText("2 entries");
+  await expect(page.getByRole("heading", { name: "Authorising recovery" })).toBeVisible({ timeout: 4000 });
+  await expect(page.locator(".timeline-heading > strong")).toHaveText("2 entries", { timeout: 5000 });
   await expect(page.locator(".temperature-stack > strong")).toHaveText("4.0°C");
+  await expect(page.getByRole("heading", { name: "Engineer fixed refrigeration and left site" })).toBeVisible();
+});
+
+test("normal alert leaves the refrigeration loop cooling towards its safe setpoint", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start system" }).click();
+  await page.getByRole("button", { name: /Normal alert/i }).click();
+  await expect(page.locator(".temperature-stack > strong")).toHaveText("7.8°C");
+  await expect.poll(async () => Number((await page.locator(".temperature-stack > strong").textContent()).replace("°C", "")), { timeout: 4000 }).toBeLessThan(7.8);
 });
 
 test("denies a known signer that attempts to exceed its exact authority", async ({ page }) => {
@@ -82,6 +92,11 @@ test("remains usable on a phone-sized viewport", async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
   await page.screenshot({ path: "test-results/cold-chain-mobile.png", fullPage: true });
+});
+
+test("keeps authorised recovery at the bottom of the incident feed", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".scenario-list button").last()).toContainText("Authorised recovery");
 });
 
 test("exposes the optional portal handoff without blocking the local demo", async ({ page }) => {

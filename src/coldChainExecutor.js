@@ -77,9 +77,19 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
           }
           state.commands[id] = { packet, mode, stage: "queued", receipt: null, receiptDelivered: false, effectCount: 0 };
           state.order.unshift(id);
-          state.temperature = packet.scenario.initialTemperature; // Incident input, not an actuator effect.
+          // Incident input, not an actuator effect. A denied remote attack cannot change telemetry.
+          if (packet.scenario.id !== "attack") state.temperature = packet.scenario.initialTemperature;
         });
         return id;
+      });
+    },
+    coolStep() {
+      return withLock(() => {
+        const state = read();
+        if (state.temperature <= 4) return state.temperature;
+        state.temperature = Number(Math.max(4, state.temperature - 0.2).toFixed(1));
+        write(state);
+        return state.temperature;
       });
     },
     setLegitimacy(status) {
