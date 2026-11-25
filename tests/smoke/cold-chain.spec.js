@@ -32,6 +32,15 @@ test("rejects the 50C attack and preserves decision evidence", async ({ page }) 
   await expect(page.locator(".execution-state")).toContainText("Not attempted");
   await expect(page.getByText("authority.not_found", { exact: true })).toBeVisible();
   await expect(page.locator(".decision-id strong")).toHaveText(/AE-[A-F0-9]{8}/);
+
+  await page.getByRole("button", { name: "Incident evidence" }).click();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Assurance records" })).toBeVisible();
+  const journal = page.getByRole("table", { name: "Assurance events" });
+  await expect(journal.locator("tbody tr td:nth-child(2)")).toHaveText([
+    "attempt.observed", "attempt.rejected", "execution.not_started",
+  ]);
+  await expect(journal.getByRole("cell", { name: "authority.not_found" })).toBeVisible();
 });
 
 test("separates correct knowledge from control authority", async ({ page }) => {

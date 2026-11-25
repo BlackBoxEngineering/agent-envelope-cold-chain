@@ -65,7 +65,7 @@ button { color: inherit; }
 .workspace { flex: 1; display: grid; grid-template-columns: minmax(245px, 300px) minmax(510px, 1fr) minmax(260px, 320px); gap: 14px; padding: 14px; max-width: 1800px; width: 100%; margin: 0 auto; }
 .side-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .center-panel { display: grid; grid-template-rows: auto minmax(420px, auto) auto auto; gap: 12px; min-width: 0; align-self: start; }
-.panel, .authority-flow, .cold-room, .engineer-visit, .timeline-panel, .domain-card, .authority-cards article, .large-empty, .evidence-table-wrap, .evidence-boundary, .claim-box { border: 1px solid var(--line); background: rgba(10, 24, 29, .94); box-shadow: var(--shadow); }
+.panel, .authority-flow, .cold-room, .engineer-visit, .timeline-panel, .domain-card, .authority-cards article, .evidence-boundary, .claim-box { border: 1px solid var(--line); background: rgba(10, 24, 29, .94); box-shadow: var(--shadow); }
 .panel { padding: 16px; }
 .panel-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .panel-heading > svg { color: var(--ice); }
@@ -243,13 +243,8 @@ dd { margin: 0; text-align: right; font-size: 10px; color: #e7f5f5; }
 .authority-path { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 35px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; font-size: 9px; }
 .authority-path i { width: 28px; height: 1px; background: var(--line-strong); }
 
-.large-empty { margin-top: 35px; text-align: center; padding: 70px 20px; }
-.large-empty > svg { color: var(--ice); }
-.large-empty h2 { margin: 14px 0 8px; }
-.large-empty p { color: var(--muted); }
-.large-empty button { border: 1px solid rgba(49,197,210,.5); background: rgba(49,197,210,.12); padding: 10px 14px; cursor: pointer; }
-.evidence-table-wrap { margin-top: 34px; overflow-x: auto; }
-.evidence-table { width: 100%; border-collapse: collapse; min-width: 900px; }
+.evidence-table-wrap { overflow-x: auto; }
+.evidence-table { width: 100%; border-collapse: collapse; min-width: 640px; }
 .evidence-table th, .evidence-table td { text-align: left; border-bottom: 1px solid var(--line); padding: 13px; font-size: 10px; }
 .evidence-table th { color: var(--muted); text-transform: uppercase; letter-spacing: .09em; font-size: 8px; }
 .status-pill { padding: 4px 7px; text-transform: uppercase; font-size: 8px; border: 1px solid var(--line); }

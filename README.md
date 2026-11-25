@@ -70,7 +70,7 @@ Mint, registration or verification rejection blocks execution. A reporting failu
 
 If a mint response is lost, the identical persisted request can be retried. A duplicate-nonce response is not treated as approval; the demo stays blocked. The current API does not provide recovery of the original mint-approval receipt. Issuing a fresh nonce would consume another mint, so this harness never does that automatically.
 
-The demo does not mint a hosted capability for a command that already failed local identity or exact-scope admission. Those denied attempts remain in its local signed decision evidence and hash-linked incident sequence. The hosted verifier itself can record a denied verification when a registered record is found but its submitted action fails verification; that is a different boundary from an unknown or locally rejected command.
+The demo stops commands that fail local identity or exact-scope admission before requesting a hosted mint. The Assurance SDK records the attempted command at the executor boundary, the rejection, and that the run had no dispatch. Those signed events are visible in **Incident evidence** and survive browser reload. The hosted verifier has its own trail for requests that reach hosted verification.
 
 API keys provide access to the hosted service. They are not authority.
 
@@ -92,13 +92,15 @@ The SDK checks the signed record and time window. The cold-chain client binds th
 
 Use the five-second validity option to demonstrate expiry during downtime. Changing the controls affects new commands only, not the selected stored command. A completed command remains consumed after reload. Receipt retrieval is historical and works after authority expiry; it grants no new execution permission. Hosted reporting can still fail after expiry or a legitimacy change because the existing backend validates the report against current authority. The local receipt remains available; this demo does not change that API behaviour.
 
-Commands, use reservations, receipts and the local evidence chain survive reload in `localStorage`. Web Locks serialize same-origin tabs. Unsupported locks, corrupt storage and failed reservation writes block execution. An unresolved attempt blocks new work for this demo zone. **Reset** explicitly clears the local sandbox only; it does not revoke existing hosted capabilities, refund budgets or reconcile a real device.
+Commands, use reservations, receipts and evidence survive reload in `localStorage`. Web Locks serialize same-origin tabs. Unsupported locks, corrupt executor storage and failed reservation writes block execution. An unresolved attempt blocks new work for this demo zone. **Reset** clears the local simulator and Assurance journal. Hosted quotas and records are managed separately.
+
+The Decision timeline and **Incident evidence** read from the `agent-envelope-assurance-sdk` journal. It signs a digest of the submitted packet, a command correlation identifier, and the reported event and reason code with a browser-local demo reporter. The executor owns permissions, reservation and execution. It retains any earlier demo ledger data in browser storage during upgrade. If Assurance storage fails, the evidence views display the gap while the host applies its normal policy. An independent audit would need externally retained checkpoints and a separately trusted reporter identity.
 
 This is deliberately a browser simulation: storage is editable/clearable, keys are demo or browser-held credentials, devices/origins do not share counters, and no physically atomic effect-plus-receipt guarantee is claimed. Production needs trusted device/service custody, durable consumption state shared by all relevant executors, and an operational reconciliation process for uncertain effects.
 
 ## Evidence, not arguments
 
-Every command submitted through the simulated trusted gateway produces locally signed decision evidence containing:
+The simulator's current decision for each command carries locally signed evidence with:
 
 - the command hash;
 - the signer address;
@@ -108,7 +110,7 @@ Every command submitted through the simulated trusted gateway produces locally s
 - the allow, deny, pause or receipt-retrieval reason; and
 - the decision time.
 
-The simulator then wraps each decision and optional outcome hash in a separate local hash-linked sequence entry containing the preceding entry hash. The decision signature and the sequence link are deliberately not described as the same object.
+The executor separately reports observations, decisions, execution outcomes and receipt events to the Assurance SDK. The SDK signs those events and links them in its journal. The decision card displays the simulator's current signed decision, and both history views use the verified journal.
 
 Only completed simulations add a separately signed execution outcome. An admitted command can still stop before completion. A refused duplicate may refer to an earlier completed effect; rejection does not erase history. A pre-read interruption is recorded by the harness with admission checks explicitly left unperformed.
 
@@ -116,17 +118,23 @@ Only completed simulations add a separately signed execution outcome. An admitte
 Command attempt
       |
       v
+Assurance records observed attempt
+      |
+      v
 Authority verification
       |
       v
-Signed allow / deny decision
+Host admission decision
       |
-      +------ denied ------> no execution
+      +------ denied ------> Assurance records rejection and no dispatch
       |
       +------ allowed -----> controller execution
                                   |
                                   v
                          signed execution outcome
+                                  |
+                                  v
+                         Assurance records admission and outcome
 ```
 
 The resulting evidence distinguishes:
@@ -135,19 +143,19 @@ The resulting evidence distinguishes:
 - which authority it carried;
 - why it was accepted or rejected;
 - whether the simulator has a stored completion receipt (unknown is a separate state); and
-- whether links within the exported sequence remain intact.
+- whether the Assurance event signatures and journal links verify.
 
-The local simulator signs its own decisions with public demo keys. Its hash chain demonstrates linking, not independent authenticity, tamper-resistant custody or proof of physical execution. No hosted service is called unless hosted mode is explicitly selected. In that mode the backend attempts its configured verification and completion witness appends; whether AILeash or MIR is enabled is account and backend configuration, not a claim the browser can make by itself.
+The simulator signs its decisions with public demo keys and the Assurance SDK signs events with a browser-local reporting key. Verification covers the local signatures and journal links. Hosted mode separately enables backend verification and completion witness appends according to account and backend configuration.
 
-Those roles are deliberately separate. MIR does not custody the AgentEnvelope head, and an authority check alone sends nothing to MIR. Locally denied attempts remain in this demo's local evidence sequence. MIR receives only completed outcomes submitted to `/sovereign/outcomes`, and only when the backend MIR integration is enabled. The current AgentEnvelope verifier does not use MIR history as an admission-time behaviour signal.
+Locally denied attempts are recorded in the Assurance journal. The hosted MIR integration receives completed outcomes submitted to `/sovereign/outcomes` when enabled. That integration supplies historical evidence after completion.
 
-The chain also records only what arrived. It does not prove that a temperature reading expected every minute actually arrived. A six-hour monitoring silence and a genuinely quiet six hours are indistinguishable without a separate, implemented record of observations due.
+This demo records reports that reach the instrumented boundary. Detecting a missed temperature reading would require a signed expectation with a deadline and observation coverage.
 
 ## Demo scenarios
 
 - **Normal alert:** authorised monitoring raises an engineer alert.
 - **Compressor fault:** bounded maintenance authority dispatches the approved contractor.
-- **50°C attack:** an unknown signer attempts forced high-temperature defrost. The command is denied and added to the local evidence chain.
+- **50°C attack:** an unknown signer attempts forced high-temperature defrost. The host denies it and reports the observed attempt, rejection and absence of dispatch to the Assurance journal.
 - **Correct, no authority:** a read-only monitor proposes the correct 4°C value and is denied; the demo then issues a separate site-engineer recovery command.
 - **Authorised recovery:** the site engineer restores the safe setpoint; admission and completion are recorded separately.
 - **Scope breakout attempt:** a known site-engineer signer requests an eight-hour defrost cycle while presenting the permitted one-hour resource label. The client projects the actual value to `duration:8h`, which does not match its immutable `duration:1h` Action Envelope. SDK signature verification passes, but the client scope adapter denies execution.

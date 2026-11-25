@@ -70,7 +70,7 @@ function App() {
   const [clientError, setClientError] = useState("");
   const [snapshot, setSnapshot] = useState(() => {
     try { return executor.current.snapshot(); }
-    catch { return { commands: {}, order: [], ledger: [], temperature: 4, legitimacy: { status: "suspended" } }; }
+    catch { return { commands: {}, order: [], temperature: 4, legitimacy: { status: "suspended" } }; }
   });
   const [activeId, setActiveId] = useState(snapshot.order[0] ?? "");
   const [scenarioId, setScenarioId] = useState(snapshot.commands[activeId]?.packet.scenario.id ?? "normal");
@@ -84,7 +84,7 @@ function App() {
   const timers = useRef(new Set());
   const active = snapshot.commands[activeId];
   const result = active?.lastResult ?? null;
-  const ledger = snapshot.ledger;
+  const assurance = view === "run" || view === "evidence" ? executor.current.assuranceSnapshot() : null;
   const temperature = snapshot.temperature;
   const scenario = scenarios.find(item => item.id === scenarioId) ?? scenarios[0];
   const displayedMode = active?.mode ?? mode;
@@ -245,7 +245,7 @@ function App() {
           scenario={scenario}
           scenarioId={scenarioId}
           result={result}
-          ledger={ledger}
+          assurance={assurance}
           running={running}
           temperature={temperature}
           phase={phase}
@@ -261,7 +261,7 @@ function App() {
         />
       )}
       {view === "authority" && <AuthorityView />}
-      {view === "evidence" && <EvidenceView ledger={ledger} onRun={() => changeView("run")} />}
+      {view === "evidence" && <EvidenceView assurance={assurance} commands={snapshot.commands} onRun={() => changeView("run")} />}
       {view === "setup" && (
         <SetupView
           hostedConfig={hostedConfig}
@@ -370,7 +370,7 @@ function Toolbar({ view, running, onStart, onViewChange, onReset }) {
   );
 }
 
-function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperature, phase, engineerVisit, hosted, controls, onStart, onSelectScenario }) {
+function RunWorkspace({ scenario, scenarioId, result, assurance, running, temperature, phase, engineerVisit, hosted, controls, onStart, onSelectScenario }) {
   const busy = running && phase !== "monitoring";
   return (
     <section className="workspace">
@@ -421,7 +421,7 @@ function RunWorkspace({ scenario, scenarioId, result, ledger, running, temperatu
         <AuthorityFlow result={result} phase={phase} running={running} />
         <ColdRoom scenario={scenario} result={result} temperature={temperature} phase={phase} running={running} />
         <EngineerVisit status={engineerVisit} />
-        <DecisionTimeline ledger={ledger} />
+        <DecisionTimeline assurance={assurance} commands={controls.snapshot.commands} />
       </div>
 
       <aside className="side-panel right-panel">
@@ -543,19 +543,31 @@ function ColdRoom({ scenario, result, temperature, phase, running }) {
   );
 }
 
-function DecisionTimeline({ ledger }) {
+const timelineStatus = {
+  "attempt.admitted": "allowed",
+  "attempt.rejected": "denied",
+  "attempt.paused": "paused",
+  "delivery.interrupted": "paused",
+  "receipt.delivery_failed": "paused",
+  "receipt.unavailable": "paused",
+  "receipt.recovered": "recorded",
+};
+
+function DecisionTimeline({ assurance, commands }) {
+  const decisions = assurance.records.filter(({ event }) => Object.hasOwn(timelineStatus, event.kind));
   return (
     <section className="timeline-panel">
-      <div className="timeline-heading"><div><span>Hash-linked evidence</span><h2>Decision timeline</h2></div><strong>{ledger.length} entries</strong></div>
-      {ledger.length === 0 ? (
-        <div className="empty-timeline"><Link2 size={19} /><span>Each submitted command will add a hash-linked decision entry.</span></div>
+      <div className="timeline-heading"><div><span>Assurance journal</span><h2>Decision timeline</h2></div><strong>{decisions.length} entries</strong></div>
+      {assurance.error && <p role="status">Assurance evidence gap: {assurance.error}</p>}
+      {decisions.length === 0 ? (
+        <div className="empty-timeline"><Link2 size={19} /><span>Reported decisions will appear here as verified Assurance events.</span></div>
       ) : (
         <ol>
-          {ledger.slice(0, 5).map((entry) => (
-            <li key={entry.entryHash} className={entry.result.decision}>
+          {decisions.slice(-5).reverse().map(({ event }) => (
+            <li key={event.eventId} className={timelineStatus[event.kind]}>
               <span className="timeline-dot" />
-              <div><strong>{entry.result.scenario.title}</strong><small>{entry.result.evidence.decisionId} · {entry.result.evidence.reasonCode}</small></div>
-              <span>{entry.result.decision}</span>
+              <div><strong>{commands[event.correlationId]?.packet.scenario.title ?? event.kind}</strong><small>{shortHash(event.correlationId)} · {event.reasonCode}</small></div>
+              <span>{timelineStatus[event.kind]}</span>
             </li>
           ))}
         </ol>
@@ -692,22 +704,36 @@ function AuthorityView() {
   );
 }
 
-function EvidenceView({ ledger, onRun }) {
+function EvidenceView({ assurance, commands, onRun }) {
   return (
     <section className="page-view">
       <PageHero eyebrow="Incident evidence" title="Admission and completion are separate evidence." body="The demo records command attempts and delivery interruptions. A completed simulation adds a separate receipt; admission alone does not prove completion. Local demo keys and browser storage are not independent or tamper-resistant evidence." />
-      {ledger.length === 0 ? (
-        <section className="large-empty"><DatabaseZap size={34} /><h2>No incident evidence yet</h2><p>Run one or more scenarios to build the local hash-linked evidence chain.</p><button type="button" onClick={onRun}>Open cold-chain run</button></section>
-      ) : (
-        <div className="evidence-table-wrap">
-          <table className="evidence-table">
-            <thead><tr><th>#</th><th>Scenario</th><th>Decision</th><th>Decision ID</th><th>Reason</th><th>Execution</th><th>Chain hash</th></tr></thead>
-            <tbody>{ledger.map((entry) => <tr key={entry.entryHash}><td>{entry.sequence}</td><td>{entry.result.scenario.title}</td><td><StatusPill value={entry.result.decision} /></td><td className="mono">{entry.result.evidence.decisionId}</td><td>{entry.result.evidence.reasonCode}</td><td>{executionLabel(entry.result)}</td><td className="mono">{shortHash(entry.entryHash)}</td></tr>)}</tbody>
-          </table>
-        </div>
-      )}
+      <section className="panel evidence-card">
+        <PanelHeading icon={FileCheck2} eyebrow="Local event journal" title="Assurance records" />
+        {assurance.error && <p role="status">Assurance evidence gap: {assurance.error}</p>}
+        {assurance.checkpoint ? (
+          <>
+            <dl className="evidence-facts">
+              <Fact label="Verified events" value={assurance.records.length} />
+              <Fact label="Reporter" value={shortHash(assurance.reporterAddress)} mono />
+              <Fact label="Checkpoint" value={shortHash(assurance.checkpoint.tip)} mono />
+            </dl>
+            <div className="evidence-table-wrap">
+              <table className="evidence-table" aria-label="Assurance events">
+                <thead><tr><th>#</th><th>Event</th><th>Scenario</th><th>Reason</th><th>Command</th></tr></thead>
+                <tbody>{assurance.records.map(({ event }, index) => <tr key={event.eventId}>
+                  <td>{index + 1}</td><td><code>{event.kind}</code></td>
+                  <td>{commands[event.correlationId]?.packet.scenario.title ?? "—"}</td>
+                  <td>{event.reasonCode ?? "—"}</td>
+                  <td className="mono" title={event.correlationId ?? undefined}>{shortHash(event.correlationId)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          </>
+        ) : <div className="empty-timeline"><p>Run an operational event to populate the local journal.</p><button type="button" onClick={onRun}>Open cold-chain run</button></div>}
+      </section>
       <div className="evidence-limitations">
-        <section className="evidence-boundary"><TriangleAlert size={21} /><div><strong>Command boundary</strong><p>A denied command proves the gateway rejected that submitted attempt. It cannot record a path that bypasses the gateway entirely.</p></div></section>
+        <section className="evidence-boundary"><TriangleAlert size={21} /><div><strong>Command boundary</strong><p>A signed rejection records what this gateway reported about a submitted attempt. Coverage begins at the instrumented boundary.</p></div></section>
         <section className="evidence-boundary"><RadioTower size={21} /><div><strong>Observation boundary</strong><p>This chain records what arrived. It does not prove that an expected temperature reading arrived on schedule; silence and a quiet night remain indistinguishable here.</p></div></section>
         <section className="evidence-boundary"><UserRoundCheck size={21} /><div><strong>Hosted witness path</strong><p>The demo runs locally by default. In explicitly selected hosted mode, commands must be minted, registered and verified through AgentEnvelope before simulation. Completed receipts are submitted separately; reporting failure never re-executes a command. Configured witnessing and MIR processing remain backend concerns.</p></div></section>
       </div>

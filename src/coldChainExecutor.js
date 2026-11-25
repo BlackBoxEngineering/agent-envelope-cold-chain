@@ -1,10 +1,11 @@
 import {
-  createCommand, evaluateCommand, makeDecision, executionOutcome, witnessEntry,
+  createCommand, evaluateCommand, makeDecision, executionOutcome,
 } from "./coldChainAuthority.js";
+import { createColdChainAssurance } from "./coldChainAssurance.js";
 
 export const EXECUTOR_KEY = "agentenvelope:cold-chain-executor:v2";
 const emptyState = () => ({
-  version: 2, commands: {}, order: [], uses: {}, ledger: [], temperature: 4,
+  version: 2, commands: {}, order: [], uses: {}, temperature: 4,
   legitimacy: { status: "legitimate", version: 1 },
 });
 
@@ -13,13 +14,14 @@ const emptyState = () => ({
 // fail closed rather than pretending that in-memory checks survive a restart.
 export function createExecutor({ storage, withLock, hosted } = {}) {
   if (!storage || !withLock) throw new Error("Persistent storage and executor locking are required.");
+  const assurance = createColdChainAssurance(storage);
   function read() {
     const raw = storage.getItem(EXECUTOR_KEY);
     if (raw === null) return emptyState();
     let state;
     try { state = JSON.parse(raw); } catch { throw new Error("Executor history is corrupt; execution is blocked. Explicitly reset the demo to start over."); }
     if (state?.version !== 2 || !state.commands || !Array.isArray(state.order) ||
-        !state.uses || !Array.isArray(state.ledger) || !state.legitimacy ||
+        !state.uses || !state.legitimacy ||
         !Number.isFinite(state.temperature)) throw new Error("Executor history is invalid; execution is blocked.");
     return state;
   }
@@ -33,18 +35,19 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
     write(state);
     return state;
   }
-  function log(state, entry, result) {
-    entry.lastResult = result;
-    const previous = state.ledger[0]?.entryHash ?? null;
-    state.ledger.unshift({ ...witnessEntry(result, previous, state.ledger.length + 1), result });
-  }
   function recordResult(id, result, stage) {
     update(state => {
       const entry = state.commands[id];
       if (stage) entry.stage = stage;
-      log(state, entry, result);
+      entry.lastResult = result;
     });
     return result;
+  }
+  function eventReporter({ payload, signature, record }) {
+    const subject = { payload, signature, record };
+    return (kind, reasonCode, observedAt = Date.now()) => assurance.report({
+      kind, reasonCode, observedAt, correlationId: payload.commandId,
+    }, subject);
   }
   function currentResult(entry, state) {
     return evaluateCommand(entry.packet, {
@@ -65,6 +68,7 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
   }
   return {
     snapshot: read,
+    assuranceSnapshot: assurance.snapshot,
     queue(scenarioId, { mode = "offline", validityMs = 300_000 } = {}) {
       return withLock(() => {
         if (!["offline", "hosted"].includes(mode)) throw new Error("Invalid execution mode");
@@ -102,30 +106,42 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
       return withLock(async () => {
         let state = read(), entry = state.commands[id];
         if (!entry) throw new Error("Unknown command");
+        const report = eventReporter(entry.packet);
+        const finish = async (result, kind, stage) => {
+          const saved = recordResult(id, result, stage);
+          await report(kind, result.evidence.reasonCode);
+          return saved;
+        };
         if (fault === "before-read" && entry.stage === "queued") {
           const unread = makeDecision({ ...entry.packet, verification: {}, scope: {}, checksDeferred: true, outcome: null },
             "paused", "client.not_read", "Delivery interrupted before the executor read the command. The original command remains queued; no admission checks ran.");
-          return recordResult(id, { ...unread, executionStatus: "queued" });
+          return finish({ ...unread, executionStatus: "queued" }, "delivery.interrupted");
         }
+        const reject = async (result, stage) => {
+          const saved = await finish(result, "attempt.rejected", stage);
+          await report("execution.not_started");
+          return saved;
+        };
+        await report("attempt.observed");
         let result = currentResult(entry, state);
         if (entry.stage === "completed") {
           result = makeDecision(result, "denied", "client.already_completed", "Execution refused: this command already completed. Retrieve its stored receipt instead.");
-          return recordResult(id, { ...result, executionStatus: "completed", outcome: entry.receiptDelivered ? entry.receipt : null });
+          return reject({ ...result, executionStatus: "completed", outcome: entry.receiptDelivered ? entry.receipt : null });
         }
         if (["executing", "unknown"].includes(entry.stage)) {
           result = makeDecision(result, "paused", "client.outcome_unknown", "A prior attempt may have acted. Execution is blocked pending investigation.");
-          return recordResult(id, { ...result, executionStatus: "unknown" }, "unknown");
+          return finish({ ...result, executionStatus: "unknown" }, "attempt.paused", "unknown");
         }
         if (Object.entries(state.commands).some(([otherId, item]) => otherId !== id && ["executing", "unknown"].includes(item.stage))) {
           result = makeDecision(result, "paused", "client.other_outcome_unknown", "Another command in this zone has an uncertain outcome. Execution is blocked.");
-          return recordResult(id, { ...result, executionStatus: entry.stage });
+          return finish({ ...result, executionStatus: entry.stage }, "attempt.paused");
         }
         update(s => { s.commands[id].stage = "received"; });
         if (fault === "after-read") {
           result = makeDecision(result, "paused", "client.not_started", "Read but not started. Resume this original command only if its rules still permit execution.");
-          return recordResult(id, { ...result, executionStatus: "received" });
+          return finish({ ...result, executionStatus: "received" }, "attempt.paused");
         }
-        if (result.decision !== "allowed") return recordResult(id, result, "received");
+        if (result.decision !== "allowed") return reject(result, "received");
         if (entry.mode === "hosted") {
           try {
             if (!entry.hosted) {
@@ -139,21 +155,26 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
           } catch (error) {
             state = read(); entry = state.commands[id];
             result = makeDecision(currentResult(entry, state), "denied", "hosted.admission_failed", error.message);
-            return recordResult(id, result, "received");
+            return reject(result, "received");
           }
         }
         // The window may have expired while hosted checks were in flight.
         state = read(); entry = state.commands[id];
         result = currentResult(entry, state);
-        if (result.decision !== "allowed") return recordResult(id, result, "received");
+        if (result.decision !== "allowed") return reject(result, "received");
         const authorityKey = entry.packet.record.actionEnvelopeHash;
+        const admittedAt = Date.now();
         update(s => {
           s.uses[authorityKey] = (s.uses[authorityKey] ?? 0) + 1;
           s.commands[id].stage = "executing"; // Durable reservation BEFORE effect.
         });
         if (fault === "before-effect") {
+          const admissionReason = result.evidence.reasonCode;
           result = makeDecision(result, "paused", "client.outcome_unknown", "Interrupted after reserving execution. After restart the executor must treat the outcome as uncertain.");
-          return recordResult(id, { ...result, executionStatus: "unknown" }, "unknown");
+          const saved = recordResult(id, { ...result, executionStatus: "unknown" }, "unknown");
+          await report("attempt.admitted", admissionReason, admittedAt);
+          await report("execution.unknown", result.evidence.reasonCode);
+          return saved;
         }
         update(s => {
           // Observation/dispatch must not change the refrigeration controls.
@@ -163,19 +184,26 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
           s.commands[id].effectCount += 1; // Observable simulator effect only.
         });
         if (fault === "after-effect") {
+          const admissionReason = result.evidence.reasonCode;
           result = makeDecision(result, "paused", "client.outcome_unknown", "The simulator acted but its receipt was not saved. Do not automatically repeat the command.");
-          return recordResult(id, { ...result, executionStatus: "unknown" }, "unknown");
+          const saved = recordResult(id, { ...result, executionStatus: "unknown" }, "unknown");
+          await report("attempt.admitted", admissionReason, admittedAt);
+          await report("execution.unknown", result.evidence.reasonCode);
+          return saved;
         }
         const receipt = executionOutcome(entry.packet, result.evidence);
         const delivered = fault !== "receipt-lost";
         update(s => {
           const item = s.commands[id];
           item.stage = "completed"; item.receipt = receipt; item.receiptDelivered = delivered;
-          log(s, item, delivered
+          item.lastResult = delivered
             ? { ...result, outcome: receipt, executionStatus: "completed" }
             : { ...makeDecision(result, "paused", "client.receipt_lost", "Completed at the simulated device, but the reply was lost. Retrieve the receipt; do not re-execute."),
-                outcome: null, executionStatus: "receipt-missing" });
+                outcome: null, executionStatus: "receipt-missing" };
         });
+        await report("attempt.admitted", result.evidence.reasonCode, admittedAt);
+        await report("execution.completed");
+        if (!delivered) await report("receipt.delivery_failed", "client.receipt_lost");
         if (delivered) await publishReceipt(id, config);
         return read().commands[id].lastResult;
       });
@@ -184,22 +212,26 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
       return withLock(async () => {
         const state = read(), entry = state.commands[id];
         if (!entry) throw new Error("Unknown command");
+        const report = eventReporter(entry.packet);
         // Retrieval is historical evidence, not fresh execution permission.
         if (!entry.receipt) {
-          return recordResult(id, {
+          const result = recordResult(id, {
             ...makeDecision(currentResult(entry, state), "paused", "client.no_receipt", "No completed receipt is available. This does not prove that no effect occurred."),
             executionStatus: ["executing", "unknown"].includes(entry.stage) ? "unknown" : entry.stage,
           });
+          await report("receipt.unavailable", result.evidence.reasonCode);
+          return result;
         }
         const result = {
           ...makeDecision({ ...(entry.lastResult ?? entry.packet), checksDeferred: true }, "recorded", "client.receipt_recovered", "Historical completion receipt recovered. No command was executed or minted; no fresh admission checks were made."),
           outcome: entry.receipt, executionStatus: "completed",
         };
-        update(s => { s.commands[id].receiptDelivered = true; log(s, s.commands[id], result); });
+        update(s => { s.commands[id].receiptDelivered = true; s.commands[id].lastResult = result; });
+        await report("receipt.recovered", result.evidence.reasonCode);
         await publishReceipt(id, config);
         return result;
       });
     },
-    reset() { return withLock(() => { write(emptyState()); }); },
+    reset() { return withLock(() => { write(emptyState()); assurance.reset(); }); },
   };
 }

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "agent-envelope-assurance-sdk": "0.1.0",
     "agent-envelope-sdk": "^1.4.6",
     "lucide-react": "latest",
     "react": "latest",

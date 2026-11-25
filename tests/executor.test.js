@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createCommand, evaluateCommand, verifyAgentEnvelopeScope } from "../src/coldChainAuthority.js";
+import { ASSURANCE_KEY } from "../src/coldChainAssurance.js";
 import { createExecutor, EXECUTOR_KEY } from "../src/coldChainExecutor.js";
 
 function fixture(options = {}) {
@@ -89,7 +90,19 @@ test("the simulated refrigeration loop cools telemetry without consuming another
   assert.equal(f.executor.snapshot().temperature, 7.8);
   assert.equal(await f.executor.coolStep(), 7.6);
   assert.equal(entry(f, id).effectCount, 1);
-  assert.equal(f.executor.snapshot().ledger.length, 1);
+  assert.deepEqual(f.executor.assuranceSnapshot().records.map(({ event }) => event.kind),
+    ["attempt.observed", "attempt.admitted", "execution.completed"]);
+  assert.equal(Object.hasOwn(f.executor.snapshot(), "ledger"), false);
+});
+
+test("existing executor state survives the switch to the Assurance journal", async () => {
+  const f = fixture();
+  const id = await f.executor.queue("normal");
+  const legacyLedger = [{ sequence: 1, entryHash: "historical-entry" }];
+  f.storage.setItem(EXECUTOR_KEY, JSON.stringify({ ...f.executor.snapshot(), ledger: legacyLedger }));
+  assert.equal((await f.restart().run(id)).executionStatus, "completed");
+  assert.deepEqual(JSON.parse(f.storage.getItem(EXECUTOR_KEY)).ledger, legacyLedger);
+  assert.equal(f.executor.assuranceSnapshot().checkpoint.height, 3);
 });
 
 test("a denied remote attack cannot alter the current temperature merely by arriving", async () => {
@@ -99,6 +112,38 @@ test("a denied remote attack cannot alter the current temperature merely by arri
   const attack = await f.executor.queue("attack");
   assert.equal((await f.executor.run(attack)).decision, "denied");
   assert.equal(f.executor.snapshot().temperature, 7.8);
+});
+
+test("records a rejected attempt with the Assurance SDK before reaching hosted services", async () => {
+  let hostedCalls = 0;
+  const f = fixture({ hosted: { prepare() { hostedCalls += 1; throw new Error("Unexpected hosted call"); } } });
+  const id = await f.executor.queue("attack", { mode: "hosted" });
+  assert.equal((await f.executor.run(id)).evidence.reasonCode, "authority.not_found");
+  assert.equal(hostedCalls, 0);
+  assert.equal(entry(f, id).effectCount, 0);
+
+  const saved = f.restart().assuranceSnapshot();
+  assert.equal(saved.error, "");
+  assert.equal(saved.checkpoint.height, 3);
+  const events = saved.records.map(({ event }) => event);
+  assert.deepEqual(events.map(event => event.kind), ["attempt.observed", "attempt.rejected", "execution.not_started"]);
+  assert.equal(events[1].reasonCode, "authority.not_found");
+  assert.ok(events.every(event => event.correlationId === id && event.subjectDigest === events[0].subjectDigest));
+  await f.executor.reset();
+  assert.equal(f.restart().assuranceSnapshot().checkpoint, null);
+});
+
+test("an Assurance storage error surfaces as an evidence gap without changing a host decision", async () => {
+  const f = fixture();
+  const save = f.storage.setItem;
+  f.storage.setItem = (key, value) => {
+    if (key === ASSURANCE_KEY) throw new Error("Evidence store unavailable");
+    save(key, value);
+  };
+  const id = await f.executor.queue("normal");
+  assert.equal((await f.executor.run(id)).executionStatus, "completed");
+  assert.equal(entry(f, id).effectCount, 1);
+  assert.equal(f.executor.assuranceSnapshot().error, "Evidence store unavailable");
 });
 
 for (const fault of ["before-read", "after-read"]) test(fault + " resumes the SAME command after restart", async () => {
@@ -169,7 +214,7 @@ test("failure to persist the execution reservation prevents the effect", async (
   const id = await f.executor.queue("normal");
   const save = f.storage.setItem;
   f.storage.setItem = (key, value) => {
-    if (JSON.parse(value).commands[id]?.stage === "executing") throw new Error("Disk full");
+    if (key === EXECUTOR_KEY && JSON.parse(value).commands[id]?.stage === "executing") throw new Error("Disk full");
     save(key, value);
   };
   await assert.rejects(f.executor.run(id), /Disk full/);

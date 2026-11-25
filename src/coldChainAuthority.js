@@ -374,18 +374,6 @@ function executionOutcome(packet, evidence) {
   return { ...body, outcomeHash: contentHash(body), outcomeSignature: signAction(controllerSeed, body), outcomeSigner: seedAddress(controllerSeed) };
 }
 
-function witnessEntry(result, previousHash = null, sequence = 1) {
-  const body = {
-    sequence,
-    previousHash,
-    decisionId: result.evidence.decisionId,
-    commandHash: result.evidence.commandHash,
-    decision: result.decision,
-    outcomeHash: result.outcome?.outcomeHash ?? null,
-  };
-  return { ...body, entryHash: contentHash(body) };
-}
-
 export {
   authorities,
   domain,
@@ -395,5 +383,4 @@ export {
   executionOutcome,
   verifyAgentEnvelopeScope,
   scenarios,
-  witnessEntry,
 };
