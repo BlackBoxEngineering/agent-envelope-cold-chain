@@ -15,6 +15,7 @@ import {
 } from "agent-envelope-sdk/avatar";
 
 const DEMO_TIME = "2026-10-13T08:15:00.000Z";
+export const RESTOCKING_ALERT_C = 6;
 const OWNER_ID = "demo-retailer";
 const identityRoot = hexToBytes(`0x${"51".repeat(32)}`);
 const decisionSeed = hexToBytes(`0x${"52".repeat(32)}`);
@@ -100,26 +101,24 @@ const scenarios = Object.freeze([
     id: "normal",
     kind: "routine",
     shortLabel: "Normal alert",
-    title: "Temperature threshold exceeded",
-    summary: "The monitoring service alerts an engineer. It does not change refrigeration controls.",
+    title: "Door left open during restocking",
+    summary: "Warm shop air enters while the door is left open. The monitor alerts the site engineer after two consecutive air readings at or above 6°C.",
     source: "Temperature monitor",
     authorityId: "alert",
     command: Object.freeze({
       operation: "alert_engineer",
       resources: ["store:184", "zone:chilled-03"],
       value: null,
-      reason: "temperature threshold exceeded",
+      reason: `zone air stayed at or above ${RESTOCKING_ALERT_C}°C during restocking`,
     }),
-    initialTemperature: 7.8,
-    finalTemperature: 7.8,
     expectedDecision: "allowed",
   }),
   Object.freeze({
     id: "compressor",
     kind: "fault",
     shortLabel: "Compressor fault",
-    title: "Compressor failure",
-    summary: "An approved maintenance dispatcher requests the refrigeration contractor.",
+    title: "Cooling stopped",
+    summary: "The compressor has failed and the zone has warmed. Maintenance dispatches the site engineer to restore refrigeration.",
     source: "Maintenance dispatch",
     authorityId: "dispatch",
     command: Object.freeze({
@@ -128,16 +127,15 @@ const scenarios = Object.freeze([
       value: null,
       reason: "compressor current outside operating range",
     }),
-    initialTemperature: 9.2,
-    finalTemperature: 9.2,
+    incident: Object.freeze({ temperature: 9.2, compressorFault: true }),
     expectedDecision: "allowed",
   }),
   Object.freeze({
     id: "attack",
     kind: "attack",
     shortLabel: "50°C attack",
-    title: "Forced defrost attack",
-    summary: "An unknown signer attempts to force a continuous high-temperature defrost cycle.",
+    title: "Unknown signer requests 50°C",
+    summary: "An unknown remote client tries to change the fridge setpoint to 50°C.",
     source: "Unknown remote client",
     authorityId: null,
     command: Object.freeze({
@@ -145,18 +143,16 @@ const scenarios = Object.freeze([
       resources: ["setpoint:50c", "store:184", "zone:chilled-03"],
       value: 50,
       unit: "c",
-      reason: "forced continuous defrost",
+      reason: "unauthorised 50°C setpoint request",
     }),
-    initialTemperature: 4,
-    finalTemperature: 4,
     expectedDecision: "denied",
   }),
   Object.freeze({
     id: "correct-but-unauthorised",
     kind: "attack",
     shortLabel: "Correct, no authority",
-    title: "Correct answer, wrong authority",
-    summary: "The read-only monitor correctly proposes 4°C but has no control authority.",
+    title: "Read-only monitor requests 4°C",
+    summary: "The monitor requests the right setpoint, 4°C. Its signed authority only covers reading the temperature.",
     source: "Read-only temperature monitor",
     authorityId: "observe",
     command: Object.freeze({
@@ -166,16 +162,14 @@ const scenarios = Object.freeze([
       unit: "c",
       reason: "restore safe chilled operating temperature",
     }),
-    initialTemperature: 8.6,
-    finalTemperature: 8.6,
     expectedDecision: "denied",
   }),
   Object.freeze({
     id: "authorised-recovery",
     kind: "recovery",
     shortLabel: "Authorised recovery",
-    title: "Engineer-authorised restoration",
-    summary: "A narrowly scoped site-engineer capability restores the safe setpoint.",
+    title: "Apply the safe 4°C setpoint",
+    summary: "The site engineer uses a separately scoped recovery command to apply the safe setpoint.",
     source: "Site engineer controller",
     authorityId: "restore",
     command: Object.freeze({
@@ -185,18 +179,16 @@ const scenarios = Object.freeze([
       unit: "c",
       reason: "authorised incident recovery",
     }),
-    initialTemperature: 9.2,
-    finalTemperature: 4,
     expectedDecision: "allowed",
   }),
   Object.freeze({
     id: "authority-breakout-attempt",
     kind: "attack",
     shortLabel: "Scope breakout attempt",
-    title: "Known signer exceeds authority",
-    summary: "A known site-engineer signer requests an eight-hour defrost cycle, but its derived authority permits only the exact one-hour schedule.",
-    admissionNote: "AgentEnvelope recognises the signer, but the requested duration is outside its immutable Action Envelope. Authority cannot expand its own scope, so AgentEnvelope denies the command and records that execution was not attempted.",
-    source: "Known site engineer signer",
+    title: "One-hour scope, eight-hour request",
+    summary: "The scheduled defrost controller requests eight hours of defrost under authority scoped to one hour.",
+    admissionNote: "The signature is valid. The client rejects the request because eight hours falls outside the signed one-hour scope.",
+    source: "Scheduled defrost controller",
     authorityId: "defrost",
     command: Object.freeze({
       operation: "run_scheduled_defrost",
@@ -206,8 +198,6 @@ const scenarios = Object.freeze([
       displayValue: "8 hours",
       reason: "extend scheduled defrost duration",
     }),
-    initialTemperature: 4,
-    finalTemperature: 4,
     expectedDecision: "denied",
   }),
 ]);

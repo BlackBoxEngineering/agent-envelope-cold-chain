@@ -42,7 +42,10 @@ test("new events get distinct bounded authority, not a reused one-use capability
 
 test("client scope binds actual target and numeric parameters, not just labels", () => {
   const packet = createCommand("authorised-recovery");
+  assert.equal(verifyAgentEnvelopeScope(packet.record, packet.payload).valid, true);
   assert.equal(verifyAgentEnvelopeScope(packet.record, { ...packet.payload, storeId: "999" }).valid, false);
+  assert.equal(verifyAgentEnvelopeScope(packet.record, { ...packet.payload, operation: "alert_engineer" }).reasonCode, "authority.operation_denied");
+  assert.equal(verifyAgentEnvelopeScope(packet.record, { ...packet.payload, value: 5 }).reasonCode, "authority.parameter_denied");
   assert.equal(verifyAgentEnvelopeScope(packet.record, { ...packet.payload, value: 50 }).valid, false);
   assert.equal(verifyAgentEnvelopeScope(packet.record, { ...packet.payload, unit: "f" }).valid, false);
 });
@@ -85,10 +88,15 @@ test("resuming an old alert does not undo a later authorised temperature change"
 
 test("the simulated refrigeration loop cools telemetry without consuming another command", async () => {
   const f = fixture();
+  for (const temperature of [4.5, 5, 5.5, 6, 6.5]) {
+    assert.equal((await f.executor.restockStep()).temperature, temperature);
+  }
+  assert.deepEqual(f.executor.snapshot().order, []);
+  assert.equal(f.executor.snapshot().compressorFault, false);
   const id = await f.executor.queue("normal");
   await f.executor.run(id);
-  assert.equal(f.executor.snapshot().temperature, 7.8);
-  assert.equal(await f.executor.coolStep(), 7.6);
+  assert.equal(f.executor.snapshot().temperature, 6.5);
+  assert.equal(await f.executor.coolStep(), 6.3);
   assert.equal(entry(f, id).effectCount, 1);
   assert.deepEqual(f.executor.assuranceSnapshot().records.map(({ event }) => event.kind),
     ["attempt.observed", "attempt.admitted", "execution.completed"]);
@@ -105,13 +113,57 @@ test("existing executor state survives the switch to the Assurance journal", asy
   assert.equal(f.executor.assuranceSnapshot().checkpoint.height, 3);
 });
 
-test("a denied remote attack cannot alter the current temperature merely by arriving", async () => {
+test("all three blocked requests leave telemetry and cooling alone and record the rejection", async () => {
+  let hostedCalls = 0;
+  const f = fixture({ hosted: { prepare() { hostedCalls += 1; throw new Error("Unexpected hosted call"); } } });
+  assert.equal((await f.executor.restockStep()).temperature, 4.5);
+  for (const [scenario, reason] of [
+    ["attack", "authority.not_found"],
+    ["correct-but-unauthorised", "authority.operation_denied"],
+    ["authority-breakout-attempt", "authority.parameter_denied"],
+  ]) {
+    const id = await f.executor.queue(scenario, { mode: "hosted" });
+    assert.equal(f.executor.snapshot().temperature, 4.5);
+    assert.equal((await f.executor.run(id)).evidence.reasonCode, reason);
+    assert.equal(entry(f, id).effectCount, 0);
+    assert.equal(f.executor.snapshot().temperature, 4.5);
+    assert.equal(f.executor.snapshot().compressorFault, false);
+    const events = f.executor.assuranceSnapshot().records.filter(({ event }) => event.correlationId === id);
+    assert.deepEqual(events.map(({ event }) => event.kind), ["attempt.observed", "attempt.rejected", "execution.not_started"]);
+    assert.equal(events[1].event.reasonCode, reason);
+  }
+  assert.equal(hostedCalls, 0);
+  assert.equal(await f.executor.coolStep(), 4.3);
+});
+
+test("a compressor fault persists through alerts and dispatch until recovery executes", async () => {
   const f = fixture();
-  await f.executor.queue("normal");
-  assert.equal(f.executor.snapshot().temperature, 7.8);
-  const attack = await f.executor.queue("attack");
-  assert.equal((await f.executor.run(attack)).decision, "denied");
-  assert.equal(f.executor.snapshot().temperature, 7.8);
+  const dispatch = await f.executor.queue("compressor");
+  assert.equal((await f.executor.run(dispatch)).executionStatus, "completed");
+  assert.equal(f.restart().snapshot().compressorFault, true);
+  const alert = await f.executor.queue("normal");
+  await f.executor.run(alert);
+  assert.equal(await f.executor.coolStep(), 9.2);
+  const recovery = await f.executor.queue("authorised-recovery");
+  assert.equal(f.executor.snapshot().temperature, 9.2);
+  assert.equal((await f.executor.run(recovery)).executionStatus, "completed");
+  assert.equal(f.restart().snapshot().compressorFault, false);
+  assert.equal(f.executor.snapshot().temperature, 4);
+});
+
+test("older executor state restores an outstanding compressor fault or a confirmed repair", async () => {
+  const f = fixture();
+  await f.executor.queue("compressor");
+  const persistLegacyState = () => {
+    const { compressorFault, ...state } = f.executor.snapshot();
+    f.storage.setItem(EXECUTOR_KEY, JSON.stringify(state));
+  };
+  persistLegacyState();
+  assert.equal(f.restart().snapshot().compressorFault, true);
+  const recovery = await f.executor.queue("authorised-recovery");
+  await f.executor.run(recovery);
+  persistLegacyState();
+  assert.equal(f.restart().snapshot().compressorFault, false);
 });
 
 test("records a rejected attempt with the Assurance SDK before reaching hosted services", async () => {

@@ -10,6 +10,7 @@ import {
   CircleOff,
   ClipboardCheck,
   DatabaseZap,
+  DoorOpen,
   FileCheck2,
   Fingerprint,
   Gauge,
@@ -28,7 +29,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { authorities, domain, scenarios } from "./coldChainAuthority.js";
+import { authorities, domain, scenarios, RESTOCKING_ALERT_C } from "./coldChainAuthority.js";
 import {
   clearHostedConfig,
   hostedConfigStatus,
@@ -70,7 +71,7 @@ function App() {
   const [clientError, setClientError] = useState("");
   const [snapshot, setSnapshot] = useState(() => {
     try { return executor.current.snapshot(); }
-    catch { return { commands: {}, order: [], temperature: 4, legitimacy: { status: "suspended" } }; }
+    catch { return { commands: {}, order: [], temperature: 4, compressorFault: false, legitimacy: { status: "suspended" } }; }
   });
   const [activeId, setActiveId] = useState(snapshot.order[0] ?? "");
   const [scenarioId, setScenarioId] = useState(snapshot.commands[activeId]?.packet.scenario.id ?? "normal");
@@ -85,7 +86,12 @@ function App() {
   const active = snapshot.commands[activeId];
   const result = active?.lastResult ?? null;
   const assurance = view === "run" || view === "evidence" ? executor.current.assuranceSnapshot() : null;
-  const temperature = snapshot.temperature;
+  const engineerNotices = assurance?.records.filter(({ event }) => event.kind === "attempt.rejected") ?? [];
+  const hasEngineerNotice = result?.decision === "denied" && engineerNotices.some(({ event }) =>
+    event.correlationId === activeId && event.reasonCode === result.evidence.reasonCode &&
+    event.observedAt >= Date.parse(result.evidence.checkedAt));
+  const { temperature, compressorFault } = snapshot;
+  const coolingNeeded = !compressorFault && temperature > 4 && phase !== "restocking";
   const scenario = scenarios.find(item => item.id === scenarioId) ?? scenarios[0];
   const displayedMode = active?.mode ?? mode;
   const hostedState = {
@@ -117,12 +123,21 @@ function App() {
   }
   useEffect(() => () => clearScheduledWork(), []);
   useEffect(() => {
+    const syncView = () => {
+      const next = initialView();
+      setView(next);
+      window.localStorage.setItem(VIEW_KEY, next);
+    };
+    window.addEventListener("popstate", syncView);
+    return () => window.removeEventListener("popstate", syncView);
+  }, []);
+  useEffect(() => {
     const refresh = () => { try { setSnapshot(executor.current.snapshot()); } catch (error) { setClientError(error.message); } };
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
   }, []);
   useEffect(() => {
-    if (!running || phase !== "monitoring" || scenarioId !== "normal") return undefined;
+    if (!running || !coolingNeeded) return undefined;
     let cancelled = false;
     const interval = window.setInterval(() => {
       void executor.current.coolStep()
@@ -130,7 +145,7 @@ function App() {
         .catch(error => { if (!cancelled) setClientError(error.message); });
     }, 900);
     return () => { cancelled = true; window.clearInterval(interval); };
-  }, [running, phase, scenarioId]);
+  }, [running, coolingNeeded]);
   function sync(id = activeId) {
     const state = executor.current.snapshot();
     setSnapshot(state);
@@ -156,21 +171,45 @@ function App() {
     }
   }
   function selectScenario(id) {
-    if (!running || phase === "verifying") return;
+    if (!running || phase !== "monitoring") return;
     setEngineerVisit(null);
     setScenarioId(id);
-    const automaticRecovery = ["compressor", "correct-but-unauthorised"].includes(id) && fault === "none";
+    if (id === "normal") {
+      clearScheduledWork();
+      setClientError("");
+      setActiveId("");
+      setPhase("restocking");
+      document.getElementById("refrigeration")?.scrollIntoView({ block: "nearest" });
+      sampleOpenDoor();
+      return;
+    }
+    submitScenario(id);
+  }
+  function sampleOpenDoor(previousSampleHigh = false) {
+    schedule(() => {
+      void executor.current.restockStep().then(state => {
+        setSnapshot(state);
+        const sampleHigh = state.temperature >= RESTOCKING_ALERT_C;
+        // The restocking crew closes the door when the monitor raises the alert.
+        if (sampleHigh && previousSampleHigh) submitScenario("normal");
+        else sampleOpenDoor(sampleHigh);
+      }).catch(error => {
+        setClientError(error.message);
+        setPhase("monitoring");
+      });
+    }, 500);
+  }
+  function submitScenario(id) {
+    const automaticRecovery = id === "compressor" && fault === "none";
     void perform(async () => {
       const commandId = await executor.current.queue(id, { mode, validityMs });
       setActiveId(commandId);
       await executor.current.run(commandId, { fault, config: hostedConfig });
       return commandId;
     }, { settle: !automaticRecovery }).then(completed => {
-      const shouldRecover = id === "compressor"
-        ? completed?.result?.executionStatus === "completed"
-        : completed?.result?.decision === "denied" && completed.result.evidence.reasonCode === "authority.operation_denied";
-      if (!automaticRecovery || !shouldRecover) {
-        if (automaticRecovery) schedule(() => setPhase("monitoring"), 700);
+      if (!automaticRecovery) return;
+      if (completed?.result?.executionStatus !== "completed") {
+        schedule(() => setPhase("monitoring"), 700);
         return;
       }
       setEngineerVisit("called");
@@ -210,19 +249,21 @@ function App() {
     await executor.current.setLegitimacy(snapshot.legitimacy.status === "legitimate" ? "suspended" : "legitimate");
     sync();
   }
-  function changeView(next) {
-    if (!viewIds.has(next)) return;
+  function changeView(next, section = "") {
+    if (!viewIds.has(next) || next === view) return;
     setView(next);
     window.localStorage.setItem(VIEW_KEY, next);
     const url = new URL(window.location.href);
     url.searchParams.set("view", next);
+    url.hash = section;
     window.history.replaceState({}, "", url);
+    window.scrollTo(0, 0);
   }
   function updateHostedConfig(patch) { setHostedConfig(current => ({ ...current, ...patch })); }
   function saveHostedSession() { saveHostedConfig(hostedConfig); }
   function clearHostedSession() { clearHostedConfig(); setHostedConfig(initialHostedConfig()); }
   async function reset() {
-    if (phase === "verifying") return;
+    if (phase === "verifying" || phase === "restocking") return;
     if (!window.confirm("Clear local demo commands, receipts and evidence? This does NOT reset hosted budgets or revoke hosted authority.")) return;
     clearScheduledWork();
     await executor.current.reset();
@@ -248,6 +289,7 @@ function App() {
           assurance={assurance}
           running={running}
           temperature={temperature}
+          compressorFault={compressorFault}
           phase={phase}
           engineerVisit={engineerVisit}
           hosted={{
@@ -256,12 +298,12 @@ function App() {
             roles: hostedRoleSummaries(hostedConfig),
           }}
           controls={controls}
-          onStart={startSystem}
           onSelectScenario={selectScenario}
+          onEngineerNotice={hasEngineerNotice ? () => changeView("evidence", "engineer-inbox") : undefined}
         />
       )}
       {view === "authority" && <AuthorityView />}
-      {view === "evidence" && <EvidenceView assurance={assurance} commands={snapshot.commands} onRun={() => changeView("run")} />}
+      {view === "evidence" && <EvidenceView assurance={assurance} engineerNotices={engineerNotices} commands={snapshot.commands} onRun={() => changeView("run")} />}
       {view === "setup" && (
         <SetupView
           hostedConfig={hostedConfig}
@@ -295,12 +337,14 @@ function executionLabel(result) {
 
 function ExecutionControls({ controls: c, busy, running }) {
   const active = c.snapshot.commands[c.activeId];
+  const suspended = c.snapshot.legitimacy.status === "suspended";
   return (
-    <section className="panel execution-controls">
-      <PanelHeading icon={ServerCog} eyebrow="Client responsibilities" title="Execution and recovery lab" />
-      <p>Each event issues a new demo command and loads its incident temperature. Mode, break point and validity apply to new commands only. Run selected retries the original; receipt retrieval never executes it.</p>
+    <SidebarPanel icon={ServerCog} title="Execution and recovery lab" className="execution-controls"
+      status={suspended ? "Policy suspended" : c.mode === "hosted" ? "Hosted" : "Offline"}>
+      <h3>New commands</h3>
+      <p>These settings apply to the next incident.</p>
       <label>Execution mode<select aria-label="Execution mode" value={c.mode} disabled={busy} onChange={e => c.setMode(e.target.value)}>
-        <option value="offline">Offline SDK + local client policy</option>
+        <option value="offline">Offline · local client policy</option>
         <option value="hosted">Hosted approval required</option>
       </select></label>
       <label>Break point<select aria-label="Break point" value={c.fault} disabled={busy} onChange={e => c.setFault(e.target.value)}>
@@ -314,8 +358,10 @@ function ExecutionControls({ controls: c, busy, running }) {
       <label>Command validity<select aria-label="Command validity" value={c.validityMs} disabled={busy} onChange={e => c.setValidityMs(Number(e.target.value))}>
         <option value={300000}>5 minutes</option><option value={5000}>5 seconds — expiry test</option>
       </select></label>
-      <p className="local-policy">Local policy: <strong>{c.snapshot.legitimacy.status}</strong> · version {c.snapshot.legitimacy.version}</p>
-      <button type="button" disabled={busy} onClick={c.onLegitimacy}>{c.snapshot.legitimacy.status === "legitimate" ? "Suspend local legitimacy" : "Restore local legitimacy"}</button>
+      <h3>Local policy</h3>
+      <p><strong>{c.snapshot.legitimacy.status}</strong> · version {c.snapshot.legitimacy.version}</p>
+      <button type="button" disabled={busy} onClick={c.onLegitimacy}>{suspended ? "Restore local legitimacy" : "Suspend local legitimacy"}</button>
+      <h3>Recover a command</h3>
       <label>Stored commands<select aria-label="Stored commands" disabled={busy || !c.snapshot.order.length} value={c.activeId} onChange={e => c.onSelect(e.target.value)}>
         {!c.snapshot.order.length && <option value="">No commands</option>}
         {c.snapshot.order.map(id => <option key={id} value={id}>{c.snapshot.commands[id].packet.scenario.shortLabel} · {id.slice(0, 8)} · {c.snapshot.commands[id].stage}</option>)}
@@ -332,9 +378,8 @@ function ExecutionControls({ controls: c, busy, running }) {
         <button type="button" disabled={busy || !active} onClick={c.onReceipt}>Retrieve receipt / retry report</button>
         <button type="button" disabled={busy} onClick={() => window.location.reload()}>Reload executor</button>
       </div>
-      {c.clientError && <p role="alert">{c.clientError}</p>}
-      <small>Persistent single-origin browser simulation, serialized with Web Locks. Unknown outcomes halt this zone; Reset clears the local sandbox, not hosted budgets.</small>
-    </section>
+      <small>Run selected uses the original command. Retrieve receipt reads its saved outcome without running it again.</small>
+    </SidebarPanel>
   );
 }
 
@@ -362,7 +407,7 @@ function Toolbar({ view, running, onStart, onViewChange, onReset }) {
         ))}
       </nav>
       <div className="run-controls">
-        {!running && view === "run" && <button className="reset-button" type="button" onClick={onStart}><Play size={16} /> Start system</button>}
+        {!running && view === "run" && <button className="start-button" type="button" onClick={onStart}><Play size={16} aria-hidden="true" /> Start system</button>}
         <span className={`live-state ${running ? "running" : "paused"}`}><i />{running ? "Live" : "Stopped"}</span>
         <button className="reset-button" type="button" onClick={onReset}><RotateCcw size={16} /> Reset</button>
       </div>
@@ -370,7 +415,7 @@ function Toolbar({ view, running, onStart, onViewChange, onReset }) {
   );
 }
 
-function RunWorkspace({ scenario, scenarioId, result, assurance, running, temperature, phase, engineerVisit, hosted, controls, onStart, onSelectScenario }) {
+function RunWorkspace({ scenario, scenarioId, result, assurance, running, temperature, compressorFault, phase, engineerVisit, hosted, controls, onSelectScenario, onEngineerNotice }) {
   const busy = running && phase !== "monitoring";
   return (
     <section className="workspace">
@@ -378,7 +423,7 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
         <section className="panel scenario-panel">
           <PanelHeading icon={AlertTriangle} eyebrow="Incident feed" title="Try an operational event" />
           <div className="scenario-list">
-            {incidentScenarios.map((item, index) => (
+            {incidentScenarios.map(item => (
               <button
                 key={item.id}
                 className={scenarioId === item.id ? "active" : ""}
@@ -386,17 +431,13 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
                 disabled={!running || busy}
                 onClick={() => onSelectScenario(item.id)}
               >
-                <span className="scenario-number">0{index + 1}</span>
                 <span><strong>{item.shortLabel}</strong><small>{item.title}</small></span>
-                <ArrowRight size={15} />
+                <ArrowRight size={15} aria-hidden="true" />
               </button>
             ))}
           </div>
         </section>
-        <ExecutionControls controls={controls} busy={phase === "verifying"} running={running} />
-
-        <section className="panel proposed-command">
-          <PanelHeading icon={ServerCog} eyebrow="Pending" title="Proposed command" />
+        <SidebarPanel icon={LockKeyhole} title="Command details">
           <dl className="facts">
             <Fact label="Issuer" value={scenario.source} />
             <Fact label="Operation" value={scenario.command.operation} mono />
@@ -404,28 +445,21 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
             {scenario.command.value !== null && <Fact label="Requested value" value={scenario.command.displayValue ?? `${scenario.command.value}°C`} />}
           </dl>
           <p>{scenario.summary}</p>
-          {running && (
-            <div className={`system-running-note ${busy ? "busy" : ""}`}>
-              <Activity size={17} />{busy ? "Event in progress…" : "System live — select an event above"}
-            </div>
-          )}
-        </section>
-
-        <details className="panel boundary-panel">
-          <summary><LockKeyhole size={17} /> Enforcement boundary <ChevronDown size={16} /></summary>
-          <p>The demo client enforces scope, current local policy and durable use reservations around SDK verification. Browser storage and demo keys are not production custody. Hosted mode adds online approval before execution.</p>
-        </details>
+          <p>The client checks scope, local legitimacy and remaining uses. Hosted mode also requires online approval before execution.</p>
+        </SidebarPanel>
       </aside>
 
       <div className="center-panel">
         <AuthorityFlow result={result} phase={phase} running={running} />
-        <ColdRoom scenario={scenario} result={result} temperature={temperature} phase={phase} running={running} />
-        <EngineerVisit status={engineerVisit} />
+        <ColdRoom result={result} temperature={temperature} compressorFault={compressorFault} phase={phase} running={running} onEngineerNotice={onEngineerNotice} />
+        <EngineerActivity visitStatus={engineerVisit} result={result} phase={phase} running={running} temperature={temperature} compressorFault={compressorFault} />
         <DecisionTimeline assurance={assurance} commands={controls.snapshot.commands} />
       </div>
 
       <aside className="side-panel right-panel">
         <DecisionPanel result={result} phase={phase} />
+        <ExecutionControls controls={controls} busy={phase === "verifying" || phase === "restocking"} running={running} />
+        {controls.clientError && <p className="panel sidebar-alert" role="alert">{controls.clientError}</p>}
         <ChecksPanel result={result} phase={phase} />
         <EvidenceCard result={result} />
         <HostedRecordsPanel hosted={hosted} />
@@ -434,27 +468,85 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
   );
 }
 
-function EngineerVisit({ status }) {
-  if (!status) return null;
-  const steps = ["called", "arrived", "repairing", "departed"];
-  const current = status === "blocked" ? 2 : steps.indexOf(status);
-  const copy = {
-    called: ["Engineer called", "The site engineer has been dispatched with separate recovery authority."],
-    arrived: ["Engineer arrived on site", "The engineer is inspecting the failed refrigeration control."],
-    repairing: ["Engineer restoring refrigeration", "The separately signed 4°C recovery command is being checked and applied."],
-    departed: ["Engineer fixed refrigeration and left site", "The safe setpoint is restored, the completion receipt is stored, and the engineer has signed off."],
-    blocked: ["Engineer could not complete the repair", "Recovery authority was not admitted. The engineer left without changing the controls."],
-  }[status];
+function SidebarPanel({ icon: Icon, title, status, className = "", children }) {
+  return (
+    <details className={`panel sidebar-disclosure ${className}`}>
+      <summary className="sidebar-summary">
+        <Icon size={17} aria-hidden="true" />
+        <h2>{title}</h2>
+        {status && <span className="sidebar-summary-status">{status}</span>}
+        <ChevronDown className="sidebar-chevron" size={16} aria-hidden="true" />
+      </summary>
+      <div className="sidebar-body">{children}</div>
+    </details>
+  );
+}
+
+function EngineerActivity({ visitStatus, result, phase, running, temperature, compressorFault }) {
+  if (visitStatus) {
+    const [title, description, step] = {
+      called: ["Engineer called", "The site engineer has been dispatched. The repair requires its own authority.", 0],
+      arrived: ["Engineer arrived on site", "The engineer is inspecting the failed refrigeration control.", 1],
+      repairing: ["Engineer restoring refrigeration", "The separately signed 4°C recovery command is being checked and applied.", 2],
+      departed: ["Engineer fixed refrigeration and left site", "The safe setpoint is restored, the completion receipt is stored, and the engineer has signed off.", 4],
+      blocked: ["Engineer could not complete the repair", "The recovery did not return a confirmed completion. Check the current decision for details.", 2],
+    }[visitStatus];
+    return <EngineerProgress label="Site engineer visit" title={title} description={description}
+      steps={["Called", "Arrived", "Fixed", "Left site"]} step={step} blocked={visitStatus === "blocked"} />;
+  }
+
+  if (!result || phase === "verifying" || phase === "recovering") return null;
+  const completed = result.executionStatus === "completed" && ["allowed", "recorded"].includes(result.decision);
+  const id = result.scenario.id;
+
+  if (id === "normal" && completed) {
+    if (compressorFault) return <EngineerProgress label="Engineer alert" title="Engineer alerted · compressor fault still active"
+      steps={["Alert sent", "Cooling pending", "4°C reached"]} step={1} />;
+    const atSetpoint = temperature <= 4;
+    const title = atSetpoint ? "Engineer alerted · temperature back at 4°C"
+      : running ? "Engineer alerted · refrigeration cooling normally" : "Engineer alerted · cooling simulation paused";
+    return <EngineerProgress label="Engineer alert" title={title}
+      description={`The air stayed at or above ${RESTOCKING_ALERT_C}°C during restocking. Staff closed the door, and the working compressor handles cooling.`}
+      steps={["Alert sent", "Cooling", "4°C reached"]} step={atSetpoint ? 3 : 1} />;
+  }
+
+  if (id === "compressor" && completed) {
+    return <EngineerProgress label="Maintenance dispatch" title="Engineer dispatched"
+      steps={["Dispatch sent", "Recovery pending"]} step={1} />;
+  }
+
+  if (id === "authorised-recovery" && completed) {
+    return <EngineerProgress label="Engineer recovery" title="Engineer applied the 4°C setpoint"
+      steps={["Recovery authorised", "4°C setpoint applied"]} step={2} />;
+  }
+
+  if (id === "authorised-recovery" && result.decision === "denied") {
+    return <EngineerProgress label="Engineer command" title="Engineer command blocked"
+      steps={["Request checked", "Execution blocked"]} step={1} blocked />;
+  }
+
+  if (id === "authorised-recovery" && result.decision === "paused") {
+    return <EngineerProgress label="Engineer recovery"
+      title={result.executionStatus === "unknown" ? "Engineer recovery outcome uncertain" : "Engineer recovery paused"}
+      steps={["Recovery requested", "Outcome pending"]} step={1} />;
+  }
+
+  return null;
+}
+
+function EngineerProgress({ label, title, description, steps, step, blocked = false }) {
+  const status = blocked ? "blocked" : step === steps.length ? "complete" : "active";
   return (
     <section className={`engineer-visit ${status}`} aria-live="polite">
       <div className="engineer-visit-heading">
-        <UserRoundCheck size={24} />
-        <div><span>Site engineer visit</span><h2>{copy[0]}</h2><p>{copy[1]}</p></div>
+        <UserRoundCheck size={24} aria-hidden="true" />
+        <div><span>{label}</span><h2>{title}</h2>{description && <p>{description}</p>}</div>
       </div>
-      <ol>
-        {["Called", "Arrived", "Fixed", "Left site"].map((label, index) => (
-          <li key={label} className={index < current || status === "departed" ? "complete" : index === current ? "current" : "pending"}>
-            {index < current || status === "departed" ? <Check size={15} /> : <span>{index + 1}</span>}
+      <ol style={{ "--engineer-steps": steps.length }}>
+        {steps.map((label, index) => (
+          <li key={label} className={index < step ? "complete" : index === step ? "current" : "pending"}
+            aria-current={index === step ? "step" : undefined}>
+            {index < step ? <Check size={15} aria-hidden="true" /> : <span aria-hidden="true">{index + 1}</span>}
             <strong>{label}</strong>
           </li>
         ))}
@@ -490,55 +582,77 @@ function AuthorityFlow({ result, phase, running }) {
   );
 }
 
-function ColdRoom({ scenario, result, temperature, phase, running }) {
+function ColdRoom({ result, temperature, compressorFault, phase, running, onEngineerNotice }) {
+  const doorOpen = phase === "restocking";
   const denied = result?.decision === "denied";
   const allowed = result?.decision === "allowed";
   const verifying = phase === "verifying";
   const recovering = phase === "recovering";
+  const commandStatus = verifying ? "authority.verification_in_progress"
+    : recovering ? "recovery.authority_requested"
+    : result?.evidence.reasonCode ?? "Gateway ready";
   const severity = temperature > 8 ? "danger" : temperature > 5 ? "warning" : "safe";
-  const stateLabel = !running ? "System paused" : verifying ? "Evaluating command" : result?.decision === "paused" ? "Execution paused" : result?.decision === "recorded" ? "Historical receipt" : denied ? "Command isolated" : allowed ? "Command completed" : "Simulator ready";
-  const stateIcon = denied ? <XCircle size={17} /> : allowed ? <CheckCircle2 size={17} /> : <Activity size={17} />;
+  const [equipmentLabel, equipmentState, EquipmentIcon] = !running ? ["System paused", "idle", Activity]
+    : compressorFault ? ["Cooling stopped · compressor fault", "fault", AlertTriangle]
+    : doorOpen ? ["Door open · restocking", "warning", DoorOpen]
+    : [temperature > 4 ? "Cooling toward 4°C" : "Refrigeration running normally", "operational", Snowflake];
+  const gatewayState = !running ? "idle" : verifying || recovering ? "amber" : "green";
   const cabinetTemperatures = [temperature + 0.1, temperature - 0.2, temperature];
   return (
-    <section className={`cold-room ${severity} ${running ? "running" : "paused"}`} aria-label="Cold-chain refrigeration system">
+    <section id="refrigeration" className={`cold-room ${severity} ${running ? "running" : "paused"}${compressorFault ? " compressor-fault" : ""}`} aria-label="Cold-chain refrigeration system">
       <div className="room-header">
-        <div><span>Store 184 · Chilled zone 03</span><h2>Refrigeration control boundary</h2></div>
-        <div className={`system-state ${denied ? "denied" : allowed ? "allowed" : recovering || verifying ? "verifying" : "monitoring"}`}>
-          {stateIcon}{stateLabel}
+        <span>Store 184 · Chilled zone 03</span>
+        <div className={`system-state ${equipmentState}`} role="status">
+          <EquipmentIcon size={17} aria-hidden="true" />{equipmentLabel}
         </div>
       </div>
       <div className="plant-grid">
         <div className="temperature-stack">
           <Thermometer size={31} />
           <strong>{formatTemperature(temperature)}°C</strong>
-          <span>Simulated temperature</span>
+          <span>Zone air · setpoint 4°C</span>
           <div className="temperature-track"><i style={{ height: `${Math.min(100, Math.max(8, (temperature + 25) * 1.35))}%` }} /></div>
         </div>
         <div className="cabinet-bank">
-          {["Chilled A", "Chilled B", "Chilled C"].map((label, index) => (
-            <div className="cabinet" key={label}>
+          {["Shelf A", "Shelf B", "Shelf C"].map((label, index) => (
+            <div className={doorOpen && index === 2 ? "cabinet door-open" : "cabinet"} key={label}>
               <div className="cabinet-glass"><Snowflake size={22} /><span>{formatTemperature(cabinetTemperatures[index])}°</span></div>
-              <strong>{label}</strong><small>{index === 2 ? "Command target" : "Simulated sensor"}</small>
+              <strong>{label}</strong><small>{index === 2 ? "Control sensor" : "Zone sensor"}</small>
             </div>
           ))}
         </div>
         <div className="controller-rack">
           <div className="rack-title"><ServerCog size={20} /><span>AgentEnvelope gateway</span></div>
-          <div className={`gateway-light ${denied ? "red" : allowed ? "green" : "amber"}`} />
+          <div className={`gateway-light ${gatewayState}`} aria-hidden="true" />
           <dl>
-            <Fact label="Mode" value={verifying ? "Checking authority" : result?.outcome ? "Stored completion" : result?.executionStatus === "unknown" ? "Halted: uncertain outcome" : denied ? "Fail closed" : "Awaiting command"} />
-            <Fact label="Compressor" value={scenario.id === "compressor" ? "Fault scenario; dispatch is not repair" : "Simulated equipment"} />
-            <Fact label="Defrost" value={result?.scenario.id === "authority-breakout-attempt" && denied ? "8-hour scope breakout blocked" : result?.scenario.id === "attack" && denied ? "Malicious request blocked" : "Scheduled only"} />
+            <Fact label="Command status" value={verifying || recovering ? "Checking authority" : result?.outcome ? "Stored completion" : result?.executionStatus === "unknown" ? "Outcome uncertain" : denied ? "Request blocked" : "Awaiting command"} />
+            <Fact label="Compressor" value={compressorFault ? "Fault · cooling stopped" : "Operational"} />
+            <Fact label="Defrost" value="Scheduled only" />
           </dl>
         </div>
       </div>
-      <div className={`command-strip ${denied ? "denied" : allowed ? "allowed" : ""}`}>
+      {doorOpen ? <div className="command-strip warm-air" role="status">
+        <DoorOpen size={19} aria-hidden="true" />
+        <div><strong>Warm shop air entering the chilled zone</strong>
+          <span>Warning at {RESTOCKING_ALERT_C}°C after two consecutive air readings.</span></div>
+      </div> : <div className={`command-strip ${denied ? "denied" : allowed ? "allowed" : ""}`}>
         {denied ? <CircleOff size={19} /> : allowed ? <Check size={19} /> : <RadioTower size={19} />}
         <div>
-          <strong>{verifying ? "authority.verification_in_progress" : recovering ? "recovery.authority_requested" : result ? result.evidence.reasonCode : "Gateway ready"}</strong>
+          <strong>{commandStatus}</strong>
           <span>{verifying ? "SDK verification plus client checks of exact resources and safety-relevant values." : result ? result.evidence.reason : "Choose an event to submit a command to the simulator."}</span>
+          {!verifying && denied && result.scenario.kind === "attack" && <span>Refrigeration controls unchanged.</span>}
         </div>
-      </div>
+      </div>}
+      {!verifying && !recovering && onEngineerNotice && (
+        <div className="command-strip engineer-log-notice">
+          <UserRoundCheck size={20} aria-hidden="true" />
+          <div role="status">
+            <strong>Site engineer notified</strong>
+            <span>{result.scenario.id === "attack" ? "Assurance logged the failed 50°C attack." : "Assurance logged the rejected request."}</span>
+          </div>
+          <button className="engineer-notice-link" type="button" onClick={onEngineerNotice}>View engineer log notice</button>
+        </div>
+      )}
     </section>
   );
 }
@@ -586,7 +700,7 @@ function DecisionPanel({ result, phase }) {
   if (!result) return (
     <section className="panel decision-panel idle">
       <PanelHeading icon={Gauge} eyebrow="Decision" title="Awaiting command" />
-      <p>Authority is evaluated before the simulator changes refrigeration state.</p>
+      <p>{phase === "restocking" ? "The monitor is sampling the zone air." : "Choose an incident to see the decision and whether the command ran."}</p>
     </section>
   );
   const allowed = result.decision === "allowed";
@@ -613,9 +727,10 @@ function ChecksPanel({ result, phase }) {
     ["Client operational legitimacy", checks?.legitimacy],
     ["Client remaining-use check", checks?.uses],
   ];
+  const checked = rows.some(([, state]) => typeof state === "boolean");
+  const status = checked ? `${rows.filter(([, state]) => state === true).length}/${rows.length} passed` : checks ? "Not run" : "Waiting";
   return (
-    <section className="panel checks-panel">
-      <PanelHeading icon={ShieldCheck} eyebrow="Verification" title="Authority checks" />
+    <SidebarPanel icon={ShieldCheck} title="Authority checks" status={status} className="checks-panel">
       {result?.decision === "recorded" && <p>Receipt retrieval does not check or renew execution authority. Prior decisions remain in the evidence timeline.</p>}
       <div className="check-list">
         {rows.map(([label, state]) => (
@@ -625,14 +740,14 @@ function ChecksPanel({ result, phase }) {
           </div>
         ))}
       </div>
-    </section>
+    </SidebarPanel>
   );
 }
 
 function EvidenceCard({ result }) {
+  const status = result?.outcome ? "Receipt saved" : result ? "Decision saved" : "Waiting";
   return (
-    <details className="panel evidence-card" open>
-      <summary><FileCheck2 size={18} /><div><span>Evidence</span><strong>What can be proved</strong></div><ChevronDown size={16} /></summary>
+    <SidebarPanel icon={FileCheck2} title="Decision evidence" status={status}>
       {!result ? <p>No decision evidence yet.</p> : (
         <dl className="evidence-facts">
           <Fact label="Command hash" value={shortHash(result.evidence.commandHash)} mono />
@@ -642,7 +757,7 @@ function EvidenceCard({ result }) {
           <Fact label="Outcome" value={result.outcome ? shortHash(result.outcome.outcomeHash) : executionLabel(result)} mono={Boolean(result.outcome)} />
         </dl>
       )}
-    </details>
+    </SidebarPanel>
   );
 }
 
@@ -651,12 +766,8 @@ function HostedRecordsPanel({ hosted }) {
   const latest = state.records?.[0];
   const className = state.label.replaceAll(" ", "-");
   return (
-    <section className={`panel hosted-records-panel ${className}`}>
-      <PanelHeading icon={Link2} eyebrow="Hosted lifecycle" title="Portal records" />
-      <div className="hosted-state-row">
-        <span className={`hosted-state-pill ${className}`}>{state.publishing ? "publishing" : state.label}</span>
-        <strong>{state.label === "offline" ? "Local simulation" : state.ready ? "Hosted mode selected" : "Hosted setup required"}</strong>
-      </div>
+    <SidebarPanel icon={Link2} title="Portal records" className={`hosted-records-panel ${className}`}
+      status={<span className={`hosted-state-pill ${className}`}>{state.publishing ? "publishing" : state.label}</span>}>
       <p>{state.message}</p>
       {latest && (
         <dl className="evidence-facts hosted-latest">
@@ -672,147 +783,278 @@ function HostedRecordsPanel({ hosted }) {
           {state.ledgerUrl && <a href={state.ledgerUrl} target="_blank" rel="noreferrer">Open ledger</a>}
         </div>
       )}
-      <small>Configure portal delegates and credentials in Setup guide. Denied local attempts remain in the incident chain without minting a hosted capability.</small>
-    </section>
+      <small>Configure portal delegates and credentials in Setup guide. Locally denied attempts appear in Incident evidence.</small>
+    </SidebarPanel>
+  );
+}
+
+function PageWorkspace({ title, icon, sections }) {
+  const [sectionId, setSectionId] = useState(() => window.location.hash.slice(1));
+  const section = sections.find(({ id }) => id === sectionId) ?? sections[0];
+  const content = useRef(null);
+  useEffect(() => {
+    const syncSection = () => setSectionId(window.location.hash.slice(1));
+    window.addEventListener("hashchange", syncSection);
+    return () => window.removeEventListener("hashchange", syncSection);
+  }, []);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    if (sectionId === section.id) content.current?.focus({ preventScroll: true });
+  }, [section.id, sectionId]);
+
+  return (
+    <div className="workspace page-workspace">
+      <aside className="side-panel left-panel page-sidebar">
+        <nav className="panel" aria-label={`${title} sections`}>
+          <PanelHeading icon={icon} title={title} />
+          <div className="scenario-list">
+            {sections.map(({ id, label }) => (
+              <a key={id} href={`#${id}`} aria-current={id === section.id ? "location" : undefined}>
+                <strong>{label}</strong><ArrowRight size={15} aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+        </nav>
+      </aside>
+      <section ref={content} className="page-view" id={section.id} aria-label={title} tabIndex={-1}>{section.content}</section>
+    </div>
   );
 }
 
 function AuthorityView() {
   return (
-    <section className="page-view">
-      <PageHero eyebrow="Sovereign authority" title="One Domain. Five scoped authority templates." body="Monitoring can observe and alert. Maintenance can dispatch. Site control can restore a safe setpoint or run only the exact defrost schedule in its separately derived authority. Knowing the right value never grants control authority—and a known signer cannot break out of scope." />
-      <div className="authority-summary">
-        <section className="domain-card">
-          <span>Domain</span><h2>Store 184 refrigeration</h2>
-          <Fact label="Namespace" value={domain.domainInfo.namespace} mono />
-          <Fact label="Domain ID" value={domain.domainInfo.domainId} mono />
-          <Fact label="Domain hash" value={shortHash(domain.domainHash)} mono />
-        </section>
-        <div className="authority-cards">
-          {Object.values(authorities).map(({ definition, record }) => (
-            <article key={record.recordId}>
-              <div className="authority-icon"><UserRoundCheck size={20} /></div>
-              <span>{definition.label}</span><h3>{definition.operation}</h3>
-              <p>{definition.resources.join(" · ")}</p>
-              <dl><Fact label="Agent" value={shortHash(record.agentAddress)} mono /><Fact label="Record" value="Preview only; each event issues fresh bounded demo authority" /></dl>
-            </article>
-          ))}
-        </div>
-      </div>
-      <div className="authority-path"><span>Vault</span><i /><span>Domain</span><i /><span>Agent authority</span><i /><span>Legitimacy</span><i /><span>Records</span><i /><span>Ledger</span></div>
-    </section>
+    <PageWorkspace title="Authority map" icon={KeyRound} sections={[
+      { id: "refrigeration-domain", label: "Refrigeration domain", content: <RefrigerationDomain /> },
+      { id: "scoped-authorities", label: "Scoped authorities", content: <ScopedAuthorities /> },
+      { id: "authority-path", label: "Authority path", content: <AuthorityPath /> },
+    ]} />
   );
 }
 
-function EvidenceView({ assurance, commands, onRun }) {
+function RefrigerationDomain() {
   return (
-    <section className="page-view">
-      <PageHero eyebrow="Incident evidence" title="Admission and completion are separate evidence." body="The demo records command attempts and delivery interruptions. A completed simulation adds a separate receipt; admission alone does not prove completion. Local demo keys and browser storage are not independent or tamper-resistant evidence." />
-      <section className="panel evidence-card">
-        <PanelHeading icon={FileCheck2} eyebrow="Local event journal" title="Assurance records" />
-        {assurance.error && <p role="status">Assurance evidence gap: {assurance.error}</p>}
-        {assurance.checkpoint ? (
-          <>
-            <dl className="evidence-facts">
-              <Fact label="Verified events" value={assurance.records.length} />
-              <Fact label="Reporter" value={shortHash(assurance.reporterAddress)} mono />
-              <Fact label="Checkpoint" value={shortHash(assurance.checkpoint.tip)} mono />
-            </dl>
-            <div className="evidence-table-wrap">
-              <table className="evidence-table" aria-label="Assurance events">
-                <thead><tr><th>#</th><th>Event</th><th>Scenario</th><th>Reason</th><th>Command</th></tr></thead>
-                <tbody>{assurance.records.map(({ event }, index) => <tr key={event.eventId}>
-                  <td>{index + 1}</td><td><code>{event.kind}</code></td>
-                  <td>{commands[event.correlationId]?.packet.scenario.title ?? "—"}</td>
-                  <td>{event.reasonCode ?? "—"}</td>
-                  <td className="mono" title={event.correlationId ?? undefined}>{shortHash(event.correlationId)}</td>
-                </tr>)}</tbody>
-              </table>
-            </div>
-          </>
-        ) : <div className="empty-timeline"><p>Run an operational event to populate the local journal.</p><button type="button" onClick={onRun}>Open cold-chain run</button></div>}
-      </section>
-      <div className="evidence-limitations">
-        <section className="evidence-boundary"><TriangleAlert size={21} /><div><strong>Command boundary</strong><p>A signed rejection records what this gateway reported about a submitted attempt. Coverage begins at the instrumented boundary.</p></div></section>
-        <section className="evidence-boundary"><RadioTower size={21} /><div><strong>Observation boundary</strong><p>This chain records what arrived. It does not prove that an expected temperature reading arrived on schedule; silence and a quiet night remain indistinguishable here.</p></div></section>
-        <section className="evidence-boundary"><UserRoundCheck size={21} /><div><strong>Hosted witness path</strong><p>The demo runs locally by default. In explicitly selected hosted mode, commands must be minted, registered and verified through AgentEnvelope before simulation. Completed receipts are submitted separately; reporting failure never re-executes a command. Configured witnessing and MIR processing remain backend concerns.</p></div></section>
+    <section className="panel">
+      <PanelHeading icon={KeyRound} eyebrow="Domain" title="Store 184 refrigeration" />
+      <dl className="facts">
+        <Fact label="Namespace" value={domain.domainInfo.namespace} mono />
+        <Fact label="Domain ID" value={domain.domainInfo.domainId} mono />
+        <Fact label="Domain hash" value={shortHash(domain.domainHash)} mono />
+      </dl>
+    </section>
+  );
+}
+
+function ScopedAuthorities() {
+  return (
+    <section className="panel scope-panel">
+      <PanelHeading icon={LockKeyhole} title="Scoped authorities" />
+      <p>These are template agents. The demo generates a fresh, bounded capability for each command that uses a template.</p>
+      <div className="evidence-table-wrap">
+        <table className="evidence-table scope-table" aria-label="Scoped authority templates">
+          <thead><tr><th>Role</th><th>Operation</th><th>Resources</th><th>Preview agent</th></tr></thead>
+          <tbody>
+            {Object.values(authorities).map(({ definition, record }) => (
+              <tr key={record.recordId}>
+                <th scope="row">{definition.label}</th>
+                <td><code>{definition.operation}</code></td>
+                <td>{definition.resources.join(" · ")}</td>
+                <td className="mono" title={record.agentAddress}>{shortHash(record.agentAddress)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </section>
   );
 }
 
-function SetupView({ hostedConfig, hostedState, hostedRoles, onHostedChange, onHostedSave, onHostedClear }) {
+function AuthorityPath() {
+  const nodes = [
+    [KeyRound, "Local Vault", "Holds the identity root."],
+    [Fingerprint, "Refrigeration domain", "Derived for Store 184.", "#refrigeration-domain"],
+    [LockKeyhole, "Scoped authority", "Binds one operation and its resources to the signing key.", "#scoped-authorities"],
+    [ShieldCheck, "AgentEnvelope gateway", "Checks the signature, scope, legitimacy and remaining uses."],
+    [Snowflake, "Refrigeration controller", "Runs admitted commands."],
+  ];
+  return (
+    <section className="panel">
+      <PanelHeading icon={Activity} title="Authority path" />
+      <ol className="authority-diagram" aria-label="Authority and command flow">
+        {nodes.map(([Icon, name, detail, href], index) => (
+          <li key={name}>
+            <Icon size={20} aria-hidden="true" />
+            {href ? <a href={href}>{name}</a> : <strong>{name}</strong>}
+            <span>{detail}</span>
+            {index < nodes.length - 1 && <ArrowRight className="diagram-arrow" size={16} aria-hidden="true" />}
+          </li>
+        ))}
+      </ol>
+      <dl className="section-details">
+        <div><dt>Denied at the gateway</dt><dd>Assurance logs the rejection. Refrigeration controls stay as they were.</dd></div>
+        <div><dt>Completed at the controller</dt><dd>Execution produces a separate completion receipt.</dd></div>
+      </dl>
+    </section>
+  );
+}
+
+function EvidenceView({ assurance, engineerNotices, commands, onRun }) {
+  return (
+    <PageWorkspace title="Incident evidence" icon={DatabaseZap} sections={[
+      { id: "assurance-records", label: "Assurance records", content: <AssuranceRecords assurance={assurance} commands={commands} onRun={onRun} /> },
+      ...(engineerNotices.length ? [{
+        id: "engineer-inbox", label: "Site engineer inbox", content: <EngineerInbox notices={engineerNotices} commands={commands} />,
+      }] : []),
+      { id: "evidence-boundaries", label: "Evidence boundaries", content: <EvidenceBoundaries /> },
+    ]} />
+  );
+}
+
+function EngineerInbox({ notices, commands }) {
+  return (
+    <section className="panel engineer-inbox" aria-label="Site engineer inbox">
+      <PanelHeading icon={UserRoundCheck} eyebrow="Read-only Assurance notices" title="Site engineer inbox" />
+      <ul aria-label="Engineer log notices">
+        {notices.slice().reverse().map(({ event }) => <li key={event.eventId}>
+          <strong>{commands[event.correlationId]?.packet.scenario.shortLabel ?? "Rejected command"}</strong>
+          <code>{event.reasonCode}</code>
+          <span className="mono" title={event.correlationId}>{shortHash(event.correlationId)}</span>
+        </li>)}
+      </ul>
+    </section>
+  );
+}
+
+function AssuranceRecords({ assurance, commands, onRun }) {
+  return (
+    <section className="panel evidence-card">
+      <PanelHeading icon={FileCheck2} eyebrow="Local event journal" title="Assurance records" />
+      {assurance.error && <p role="status">Assurance evidence gap: {assurance.error}</p>}
+      {assurance.checkpoint ? (
+        <>
+          <dl className="evidence-facts">
+            <Fact label="Verified events" value={assurance.records.length} />
+            <Fact label="Reporter" value={shortHash(assurance.reporterAddress)} mono />
+            <Fact label="Checkpoint" value={shortHash(assurance.checkpoint.tip)} mono />
+          </dl>
+          <div className="evidence-table-wrap">
+            <table className="evidence-table" aria-label="Assurance events">
+              <thead><tr><th>#</th><th>Event</th><th>Scenario</th><th>Reason</th><th>Command</th></tr></thead>
+              <tbody>{assurance.records.map(({ event }, index) => <tr key={event.eventId}>
+                <td>{index + 1}</td><td><code>{event.kind}</code></td>
+                <td>{commands[event.correlationId]?.packet.scenario.title ?? "—"}</td>
+                <td>{event.reasonCode ?? "—"}</td>
+                <td className="mono" title={event.correlationId ?? undefined}>{shortHash(event.correlationId)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </>
+      ) : <div className="empty-timeline"><p>Run an operational event to populate the local journal.</p><button type="button" onClick={onRun}>Open cold-chain run</button></div>}
+    </section>
+  );
+}
+
+function EvidenceBoundaries() {
+  return (
+    <section className="panel">
+      <PanelHeading icon={TriangleAlert} title="Evidence boundaries" />
+      <dl className="section-details">
+        <div><dt>Command boundary</dt><dd>A signed rejection records what this gateway reported about a submitted attempt. Coverage begins at the instrumented boundary.</dd></div>
+        <div><dt>Observation boundary</dt><dd>The local journal records events that reach it. Detecting a missing reading requires a separate expectation and deadline.</dd></div>
+        <div><dt>Hosted witness path</dt><dd>Hosted mode requires minting, registration and verification before simulation. Completion reports are sent separately, and reporting failures retry the report. Witnessing and MIR depend on backend configuration.</dd></div>
+      </dl>
+    </section>
+  );
+}
+
+function SetupView(props) {
+  return (
+    <PageWorkspace title="Setup guide" icon={BookOpen} sections={[
+      { id: "command-boundary", label: "Command boundary", content: <CommandBoundary /> },
+      { id: "setup-steps", label: "Setup steps", content: <SetupSteps /> },
+      { id: "hosted-setup", label: "Hosted configuration", content: <HostedSetup {...props} /> },
+    ]} />
+  );
+}
+
+function CommandBoundary() {
   const ingressPaths = [
     ["Internet", "Remote management"],
     ["Contractor", "Protected service access"],
     ["Provider", "Multi-store platform"],
   ];
-  const stages = [
-    ["01", "Harden the controller", "Remove public management exposure, update supported firmware, replace end-of-life equipment, and require protected remote access."],
-    ["02", "Create the Domain", "Project the store refrigeration Domain from a locally held Vault root. Hosted services never receive the root or derived private seeds."],
-    ["03", "Issue narrow authority", "Give each controller only the operation and resources it needs. Observation authority is not control authority."],
-    ["04", "Verify before actuation", "Make the trusted gateway the controller’s only operational command path and fail closed when authority is missing or mismatched."],
-    ["05", "Record decision and outcome", "Preserve signed decision evidence for every attempt and record execution separately after a permitted command completes."],
-  ];
   return (
-    <section className="page-view setup-view">
-      <PageHero eyebrow="Deployment model" title="AgentEnvelope complements controller security." body="The demo models cryptographic command admission. It does not pretend to replace firmware maintenance, segmentation, firewalls, VPNs, physical safety controls or incident response." />
-      <section className="threat-model">
-        <div className="threat-copy">
-          <span>Ingress-independent authority</span>
-          <h2>Different routes. One command boundary.</h2>
-          <p>The incident's initial access route has not been established publicly. Whatever upstream path carries a request, it must meet the same identity and authority check before actuation.</p>
+    <section className="threat-model">
+      <div className="threat-copy">
+        <span>Ingress-independent authority</span>
+        <h2>Different routes. One command boundary.</h2>
+        <p>The incident's initial access route has not been established publicly. Whatever upstream path carries a request, it must meet the same identity and authority check before actuation.</p>
+      </div>
+      <div className="ingress-map" aria-label="Possible command paths converging on the AgentEnvelope gateway">
+        <div className="ingress-paths">
+          {ingressPaths.map(([name, detail]) => <div key={name}><strong>{name}</strong><small>{detail}</small></div>)}
         </div>
-        <div className="ingress-map" aria-label="Possible command paths converging on the AgentEnvelope gateway">
-          <div className="ingress-paths">
-            {ingressPaths.map(([name, detail]) => <div key={name}><strong>{name}</strong><small>{detail}</small></div>)}
-          </div>
-          <ArrowRight size={24} />
-          <div className="gateway-boundary"><LockKeyhole size={22} /><strong>AgentEnvelope gateway</strong><small>Verify · allow / deny · witness</small></div>
-          <ArrowRight size={24} />
-          <div className="controller-node"><ServerCog size={22} /><strong>Controller</strong><small>Operational actuation</small></div>
-        </div>
-        <p className="boundary-warning"><TriangleAlert size={18} /><span>The gateway must be the only operational command path. A route that actuates beneath or around it is outside the AgentEnvelope boundary.</span></p>
-      </section>
-      <div className="setup-grid">{stages.map(([number, title, body]) => <article key={number}><span>{number}</span><div><h2>{title}</h2><p>{body}</p></div></article>)}</div>
-      <section className="hosted-setup">
-        <div className="hosted-setup-heading">
-          <div><span>Optional hosted demonstration</span><h2>Connect portal-created agents</h2><p>Offline mode is the default even with credentials configured. Select Hosted approval explicitly in the run controls to require online admission before execution. Credentials entered here are kept only for this browser session.</p></div>
-          <a href="https://agentenvelope.io/agents" target="_blank" rel="noreferrer">Open Agent Authority</a>
-        </div>
-        <div className="hosted-config-grid">
-          <label><span>API key</span><input type="password" value={hostedConfig.apiKey} onChange={(event) => onHostedChange({ apiKey: event.target.value })} placeholder="VITE_AE_API_KEY" /></label>
-          <label><span>Owner user id</span><input value={hostedConfig.ownerUserId} onChange={(event) => onHostedChange({ ownerUserId: event.target.value })} placeholder="VITE_AE_OWNER_USER_ID" /></label>
-        </div>
-        <div className="hosted-role-list">
-          {hostedRoles.map((role) => (
-            <details key={role.id} className="hosted-role">
-              <summary><span><strong>{role.label}</strong><small>{role.delegateId}</small></span><em>{role.validation.valid && role.botKeyReady && role.mintMaterialReady ? "ready" : "setup required"}</em></summary>
-              <p>{role.scope}</p>
-              {!role.validation.valid && <p className="hosted-role-warning">{role.validation.message}</p>}
-              <div className="hosted-config-grid">
-                <label><span>Bot key</span><input type="password" value={hostedConfig[`${role.id}BotKey`]} onChange={(event) => onHostedChange({ [`${role.id}BotKey`]: event.target.value })} placeholder={`VITE_AE_${role.id.toUpperCase()}_BOT_KEY`} /></label>
-                <label><span>Mint material</span><input type="password" value={hostedConfig[`${role.id}MintMaterial`]} onChange={(event) => onHostedChange({ [`${role.id}MintMaterial`]: event.target.value })} placeholder={`VITE_AE_${role.id.toUpperCase()}_MINT_MATERIAL`} /></label>
-              </div>
-            </details>
-          ))}
-        </div>
-        <div className="hosted-setup-footer">
-          <p><strong>{hostedState.label}</strong><span>{hostedState.message}</span></p>
-          <div><button type="button" onClick={onHostedClear}>Clear session</button><button className="primary" type="button" onClick={onHostedSave}>Save session</button></div>
-        </div>
-      </section>
-      <section className="claim-box"><ShieldCheck size={26} /><div><span>The defensible claim</span><h2>Only commands carrying valid, scoped authority reach the simulated controller—and every submitted decision leaves cryptographic evidence.</h2></div></section>
+        <ArrowRight size={24} />
+        <div className="gateway-boundary"><LockKeyhole size={22} /><strong>AgentEnvelope gateway</strong><small>Verify · allow or deny</small></div>
+        <ArrowRight size={24} />
+        <div className="controller-node"><ServerCog size={22} /><strong>Controller</strong><small>Operational actuation</small></div>
+      </div>
+      <p className="boundary-warning"><TriangleAlert size={18} /><span>Route every operational command through the gateway so it can verify authority and record its decision before actuation.</span></p>
     </section>
   );
 }
 
-function PageHero({ eyebrow, title, body }) {
-  return <header className="page-hero"><span>{eyebrow}</span><h1>{title}</h1><p>{body}</p></header>;
+function SetupSteps() {
+  const stages = [
+    ["Harden the controller", "Remove public management exposure, update supported firmware, replace end-of-life equipment, and require protected remote access."],
+    ["Create the Domain", "Project the store refrigeration Domain from a locally held Vault root. Hosted services never receive the root or derived private seeds."],
+    ["Issue narrow authority", "Give each controller only the operation and resources it needs."],
+    ["Verify before actuation", "Make the trusted gateway the controller’s only operational command path and fail closed when authority is missing or mismatched."],
+    ["Record decision and outcome", "Preserve signed decision evidence for every attempt and record execution separately after a permitted command completes."],
+  ];
+  return (
+    <section className="panel">
+      <PanelHeading icon={ClipboardCheck} title="Setup steps" />
+      <ol className="setup-steps">
+        {stages.map(([title, body]) => <li key={title}><h3>{title}</h3><p>{body}</p></li>)}
+      </ol>
+    </section>
+  );
+}
+
+function HostedSetup({ hostedConfig, hostedState, hostedRoles, onHostedChange, onHostedSave, onHostedClear }) {
+  return (
+    <section className="hosted-setup">
+      <div className="hosted-setup-heading">
+        <div><span>Optional hosted demonstration</span><h2>Connect portal-created agents</h2><p>Offline mode is the default even with credentials configured. Select Hosted approval explicitly in the run controls to require online admission before execution. Credentials entered here are kept only for this browser session.</p></div>
+        <a href="https://agentenvelope.io/agents" target="_blank" rel="noreferrer">Open Agent Authority</a>
+      </div>
+      <div className="hosted-config-grid">
+        <label><span>API key</span><input type="password" value={hostedConfig.apiKey} onChange={(event) => onHostedChange({ apiKey: event.target.value })} placeholder="VITE_AE_API_KEY" /></label>
+        <label><span>Owner user id</span><input value={hostedConfig.ownerUserId} onChange={(event) => onHostedChange({ ownerUserId: event.target.value })} placeholder="VITE_AE_OWNER_USER_ID" /></label>
+      </div>
+      <div className="hosted-role-list">
+        {hostedRoles.map((role) => (
+          <details key={role.id} className="hosted-role">
+            <summary><span><strong>{role.label}</strong><small>{role.delegateId}</small></span><em>{role.validation.valid && role.botKeyReady && role.mintMaterialReady ? "ready" : "setup required"}</em></summary>
+            <p>{role.scope}</p>
+            {!role.validation.valid && <p className="hosted-role-warning">{role.validation.message}</p>}
+            <div className="hosted-config-grid">
+              <label><span>Bot key</span><input type="password" value={hostedConfig[`${role.id}BotKey`]} onChange={(event) => onHostedChange({ [`${role.id}BotKey`]: event.target.value })} placeholder={`VITE_AE_${role.id.toUpperCase()}_BOT_KEY`} /></label>
+              <label><span>Mint material</span><input type="password" value={hostedConfig[`${role.id}MintMaterial`]} onChange={(event) => onHostedChange({ [`${role.id}MintMaterial`]: event.target.value })} placeholder={`VITE_AE_${role.id.toUpperCase()}_MINT_MATERIAL`} /></label>
+            </div>
+          </details>
+        ))}
+      </div>
+      <div className="hosted-setup-footer">
+        <p><strong>{hostedState.label}</strong><span>{hostedState.message}</span></p>
+        <div><button type="button" onClick={onHostedClear}>Clear session</button><button className="primary" type="button" onClick={onHostedSave}>Save session</button></div>
+      </div>
+    </section>
+  );
 }
 
 function PanelHeading({ icon: Icon, eyebrow, title }) {
-  return <div className="panel-heading"><Icon size={18} /><div><span>{eyebrow}</span><h2>{title}</h2></div></div>;
+  return <div className="panel-heading"><Icon size={18} aria-hidden="true" /><div>{eyebrow && <span>{eyebrow}</span>}<h2>{title}</h2></div></div>;
 }
 
 function Fact({ label, value, mono = false }) {

@@ -52,7 +52,7 @@ For the optional hosted path, use the portal to create the cold-chain Domain and
 
 - **Temperature monitor** — may read temperatures and alert an engineer.
 - **Maintenance dispatch** — may dispatch an approved refrigeration contractor.
-- **Site engineer controller** — may restore the exact safe setpoint or run the exact one-hour defrost schedule through separately scoped authorities.
+- **Site engineer controller** — the recovery capability permits `restore_safe_temperature` at exactly 4°C for Store 184, Chilled 03. The scheduled defrost controller uses a separate capability for the one-hour schedule.
 
 Each runtime delegate is bounded by its signed operations, resources, action-index range, mint limits, time window and required legitimacy reference. The browser receives only the signed handoff, runtime bot key and one-time mint material; it never receives the Vault root or Domain seed.
 
@@ -76,7 +76,11 @@ API keys provide access to the hosted service. They are not authority.
 
 ## Live demonstration
 
-Press **Start system**, choose a mode and optional break point in **Execution and recovery lab**, then select an operational event. Selecting an event explicitly loads its incident temperature and issues a new command. A normal threshold alert leaves refrigeration running, so the simulated temperature visibly settles back towards 4°C. In the default compressor-fault flow, an authorised dispatch is followed by a separately issued site-engineer recovery command. The correct-but-unauthorised monitor attempt is first denied and recorded, then escalates through that same separate engineer authority. Neither dispatch nor correct knowledge grants control: recovery has its own authority, admission, execution receipt and evidence entry. Selecting a break point disables the automatic follow-on so the stored command can be inspected and resumed manually.
+Press **Start system**, then select an incident. Expand **Execution and recovery lab** below the current decision to change execution mode, set a break point or recover a stored command. The **Authority checks**, **Decision evidence** and **Portal records** panels open for detail.
+
+All scenarios share one refrigeration unit, its shelf sensors and the same site engineer. The normal alert and compressor fault introduce physical conditions. The three rejected-command scenarios submit requests against the current fridge state. Each denial ends with controls unchanged, and Assurance records the attempted command, rejection and that execution never started. The run screen shows the equipment status alongside the engineer notification. Verified rejections appear as read-only notices in the simulated **Site engineer inbox** under **Incident evidence**. The operating compressor continues its cooling cycle while those notices are available for review.
+
+During restocking, a door left open lets warm shop air into the chilled zone. The demo keeps the 4°C setpoint and raises the measured air temperature over successive samples. Two consecutive readings at or above the demo's 6°C warning threshold trigger a signed engineer alert. Staff close the door and the operating compressor cools the zone back to 4°C. A failed compressor stops cooling until an authorised repair executes. Successful maintenance dispatch starts the **Called**, **Arrived**, **Fixed** and **Left site** sequence with a separate recovery command. **Authorised recovery** submits that scoped command directly. A break point disables the automatic compressor follow-on so the stored command can be inspected and resumed manually.
 
 The SDK checks the signed record and time window. The cold-chain client binds the actual operation, store, zone, value and unit to the signed envelope instead of trusting caller-supplied resource labels. It separately checks a current, versioned local legitimacy policy and remaining uses. **Suspend local legitimacy** changes this local policy only; it does not revoke hosted records or update portal legitimacy. Hosted mode additionally requires the backend's current verification decision.
 
@@ -153,12 +157,12 @@ This demo records reports that reach the instrumented boundary. Detecting a miss
 
 ## Demo scenarios
 
-- **Normal alert:** authorised monitoring raises an engineer alert.
-- **Compressor fault:** bounded maintenance authority dispatches the approved contractor.
-- **50°C attack:** an unknown signer attempts forced high-temperature defrost. The host denies it and reports the observed attempt, rejection and absence of dispatch to the Assurance journal.
-- **Correct, no authority:** a read-only monitor proposes the correct 4°C value and is denied; the demo then issues a separate site-engineer recovery command.
-- **Authorised recovery:** the site engineer restores the safe setpoint; admission and completion are recorded separately.
-- **Scope breakout attempt:** a known site-engineer signer requests an eight-hour defrost cycle while presenting the permitted one-hour resource label. The client projects the actual value to `duration:8h`, which does not match its immutable `duration:1h` Action Envelope. SDK signature verification passes, but the client scope adapter denies execution.
+- **Normal alert:** a door left open during restocking warms the zone air. At two consecutive readings of 6°C or higher, the monitor alerts the site engineer. Staff close the door and the working compressor cools the zone back to 4°C.
+- **Compressor fault:** cooling stops and maintenance dispatches the site engineer with a subsequent separately authorised repair.
+- **50°C attack:** the gateway denies a 50°C setpoint request from an unknown signer.
+- **Correct, no authority:** the gateway denies a 4°C setpoint request from the monitor whose signed scope only allows reading the temperature.
+- **Scope breakout attempt:** the gateway denies an eight-hour request from the defrost controller whose signed authority covers exactly one hour.
+- **Authorised recovery:** the site engineer applies the 4°C setpoint and restores cooling in the simulator. Assurance records admission and completion separately.
 
 ```text
 Knowledge ≠ Authority

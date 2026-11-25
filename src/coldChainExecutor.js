@@ -1,13 +1,22 @@
 import {
-  createCommand, evaluateCommand, makeDecision, executionOutcome,
+  createCommand, evaluateCommand, makeDecision, executionOutcome, RESTOCKING_ALERT_C,
 } from "./coldChainAuthority.js";
 import { createColdChainAssurance } from "./coldChainAssurance.js";
 
 export const EXECUTOR_KEY = "agentenvelope:cold-chain-executor:v2";
 const emptyState = () => ({
-  version: 2, commands: {}, order: [], uses: {}, temperature: 4,
+  version: 2, commands: {}, order: [], uses: {}, temperature: 4, compressorFault: false,
   legitimacy: { status: "legitimate", version: 1 },
 });
+
+function legacyCompressorFault(state) {
+  const commands = state.order.map(id => state.commands[id]).filter(Boolean);
+  const fault = commands.find(({ packet }) => packet?.scenario?.id === "compressor");
+  if (!fault) return false;
+  const faultTime = fault.packet.payload.issuedAt;
+  return !commands.some(({ packet, effectCount, receipt }) => effectCount > 0 &&
+    packet?.payload?.operation === "restore_safe_temperature" && (receipt?.completedAt ?? packet.payload.issuedAt) >= faultTime);
+}
 
 // Browser storage is a DEMO persistence mechanism, not tamper-resistant custody.
 // All command transitions use one cross-tab Web Lock; unsupported storage/locks
@@ -22,7 +31,9 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
     try { state = JSON.parse(raw); } catch { throw new Error("Executor history is corrupt; execution is blocked. Explicitly reset the demo to start over."); }
     if (state?.version !== 2 || !state.commands || !Array.isArray(state.order) ||
         !state.uses || !state.legitimacy ||
-        !Number.isFinite(state.temperature)) throw new Error("Executor history is invalid; execution is blocked.");
+        !Number.isFinite(state.temperature) ||
+        (state.compressorFault !== undefined && typeof state.compressorFault !== "boolean")) throw new Error("Executor history is invalid; execution is blocked.");
+    if (state.compressorFault === undefined) state.compressorFault = legacyCompressorFault(state);
     return state;
   }
   function write(state) {
@@ -81,16 +92,27 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
           }
           state.commands[id] = { packet, mode, stage: "queued", receipt: null, receiptDelivered: false, effectCount: 0 };
           state.order.unshift(id);
-          // Incident input, not an actuator effect. A denied remote attack cannot change telemetry.
-          if (packet.scenario.id !== "attack") state.temperature = packet.scenario.initialTemperature;
+          // Only simulated physical incidents can change the sensor inputs at intake.
+          const { incident } = packet.scenario;
+          if (incident) {
+            state.temperature = Math.max(state.temperature, incident.temperature);
+            if (incident.compressorFault) state.compressorFault = true;
+          }
         });
         return id;
       });
     },
+    restockStep() {
+      return withLock(() => update(state => {
+        // Net warming of the zone air while the door is open.
+        const sample = Math.min(RESTOCKING_ALERT_C + 0.5, state.temperature + 0.5);
+        state.temperature = Math.max(state.temperature, Number(sample.toFixed(1)));
+      }));
+    },
     coolStep() {
       return withLock(() => {
         const state = read();
-        if (state.temperature <= 4) return state.temperature;
+        if (state.compressorFault || state.temperature <= 4) return state.temperature;
         state.temperature = Number(Math.max(4, state.temperature - 0.2).toFixed(1));
         write(state);
         return state.temperature;
@@ -180,6 +202,7 @@ export function createExecutor({ storage, withLock, hosted } = {}) {
           // Observation/dispatch must not change the refrigeration controls.
           if (entry.packet.payload.operation === "restore_safe_temperature") {
             s.temperature = entry.packet.payload.value;
+            s.compressorFault = false;
           }
           s.commands[id].effectCount += 1; // Observable simulator effect only.
         });
