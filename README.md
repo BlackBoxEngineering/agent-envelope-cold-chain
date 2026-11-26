@@ -1,8 +1,37 @@
 # AgentEnvelope Cold Chain
 
-A client-execution simulator for AgentEnvelope refrigeration authority. It defaults to offline SDK verification plus explicit local execution policy. Optional hosted mode requires mint, registration and verification approval **before** the simulated effect. This is a test harness, not a production refrigeration controller.
+A browser simulator for refrigeration commands at Store 184, Chilled 03. The AgentEnvelope SDK verifies the signed authority, the client decides whether to execute, and the Assurance SDK records what the executor observed. The equipment display follows the fridge's operating state independently of the command decision.
 
-> **Stop the command. Preserve the evidence. End the blame game.**
+## Run locally
+
+```bash
+npm ci
+npm run dev
+```
+
+Open the local URL Vite prints, choose **Start system**, then select an event in the **Incident feed**. The default offline mode uses demo keys and local verification. The [hosted portal setup](#connect-the-hosted-portal) is optional.
+
+## Explore the demo
+
+- **Cold chain run** shows command admission, live refrigeration status, engineer activity, and the decision timeline. Expand **Execution and recovery lab** below the decision to change modes, interrupt a command, or retrieve a receipt. **Command details**, **Authority checks**, **Decision evidence**, and **Portal records** show more detail on demand.
+- **Authority map** has separate panels for the refrigeration domain, the five authority templates, and the authority path. The diagram follows authority from the local Vault through the gateway to the refrigeration controller.
+- **Incident evidence** opens on **Assurance records**. After a verified rejection, **Site engineer inbox** is also available in the sidebar. **View engineer log notice** on the run screen opens that inbox directly. **Evidence boundaries** describes what the local journal and optional hosted path cover.
+- **Setup guide** has separate panels for the command boundary, the setup steps, and optional **Hosted configuration**.
+
+### Incident scenarios
+
+All scenarios share one refrigeration unit, its shelf sensors, and the same site engineer. Start with **Normal alert**, **50°C attack**, and **Compressor fault** to see how the equipment behaves as the command and engineer responses change.
+
+| Event | Command | What you see |
+| --- | --- | --- |
+| **Normal alert** | The monitor signs `alert_engineer` after two consecutive air readings at or above 6°C. | A door left open during restocking lets warm air in. From a stable 4°C, the demo alerts at 6.5°C. Staff close the door, and the working compressor cools the zone back to 4°C. |
+| **Compressor fault** | Maintenance dispatches the site engineer. The engineer issues a separately authorised 4°C recovery command. | The compressor stops cooling. The guided visit shows **Called**, **Arrived**, **Fixed**, and **Left site**. Cooling resumes after the authorised recovery executes. |
+| **50°C attack** | An unknown signer requests a 50°C setpoint. | The request is blocked. Assurance logs the failed attempt and the run screen shows a notice for the site engineer's inbox. The equipment badge continues to show the fridge's actual state. |
+| **Correct, no authority** | A read-only monitor requests the correct 4°C setpoint. | Its authority only covers `read_temperature`. The request is blocked and logged. |
+| **Scope breakout attempt** | A known defrost controller requests eight hours under a one-hour scope. | The signature verifies and the client denies the out-of-scope duration. The request is logged. |
+| **Authorised recovery** | The site engineer submits `restore_safe_temperature` for exactly 4°C at Store 184, Chilled 03. | The simulator applies the setpoint and restores cooling. Admission and completion are recorded separately. |
+
+All three rejected-command scenarios leave the fridge controls unchanged and produce read-only notices in the simulated engineer inbox when Assurance can verify the entries. A working compressor continues cooling, and a pre-existing compressor fault stays visible. The guided repair visit is triggered by a successful compressor-fault dispatch with **No interruption** selected.
 
 ## The problem
 
@@ -46,7 +75,9 @@ The hosted service can verify, govern, record and witness authority. It cannot i
 
 ## Simulated and hosted command flow
 
-The local issuer uses public deterministic demo keys, but creates a distinct command ID and a fresh, finite `BOTH` envelope for each new event. Each capability declares `maxUses: 1`. The client persists and serializes consumption; the SDK verifier does not spend that allowance. Offline issuance is an unrestricted demo fixture, not enforcement of a shared hosted `maxMints` budget.
+The local issuer uses public deterministic demo keys and assigns a distinct command ID to each new event. When an event uses an authority template, the issuer creates a fresh `BOTH` envelope with a time window and `maxUses: 1`. The client persists the use reservation and serialises competing attempts. The shared mint budget applies to hosted minting.
+
+The SDK checks the signed record and time window. The client binds the requested operation, store, zone, value and unit to the signed envelope. It also checks the current versioned local legitimacy policy and remaining uses. **Suspend local legitimacy** changes that local policy. Hosted legitimacy remains managed through the portal.
 
 For the optional hosted path, use the portal to create the cold-chain Domain and three runtime delegates:
 
@@ -54,7 +85,7 @@ For the optional hosted path, use the portal to create the cold-chain Domain and
 - **Maintenance dispatch** — may dispatch an approved refrigeration contractor.
 - **Site engineer controller** — the recovery capability permits `restore_safe_temperature` at exactly 4°C for Store 184, Chilled 03. The scheduled defrost controller uses a separate capability for the one-hour schedule.
 
-Each runtime delegate is bounded by its signed operations, resources, action-index range, mint limits, time window and required legitimacy reference. The browser receives only the signed handoff, runtime bot key and one-time mint material; it never receives the Vault root or Domain seed.
+Each runtime delegate is bounded by its signed operations, resources, action-index range, mint limits, time window and required legitimacy reference. The browser uses the signed handoff, runtime bot key and mint material. The Vault root and Domain seed stay in the Vault environment.
 
 Select **Hosted approval required** explicitly; entering credentials alone does not enable it. For each locally eligible command, the demonstration:
 
@@ -70,39 +101,25 @@ Mint, registration or verification rejection blocks execution. A reporting failu
 
 If a mint response is lost, the identical persisted request can be retried. A duplicate-nonce response is not treated as approval; the demo stays blocked. The current API does not provide recovery of the original mint-approval receipt. Issuing a fresh nonce would consume another mint, so this harness never does that automatically.
 
-The demo stops commands that fail local identity or exact-scope admission before requesting a hosted mint. The Assurance SDK records the attempted command at the executor boundary, the rejection, and that the run had no dispatch. Those signed events are visible in **Incident evidence** and survive browser reload. The hosted verifier has its own trail for requests that reach hosted verification.
+The demo stops commands that fail local identity or exact-scope admission before requesting a hosted mint. The hosted verifier maintains its own trail for requests that reach it. The API key grants access to the service. The signed delegate and action record establish command authority.
 
-API keys provide access to the hosted service. They are not authority.
-
-## Live demonstration
-
-Press **Start system**, then select an incident. Expand **Execution and recovery lab** below the current decision to change execution mode, set a break point or recover a stored command. The **Authority checks**, **Decision evidence** and **Portal records** panels open for detail.
-
-All scenarios share one refrigeration unit, its shelf sensors and the same site engineer. The normal alert and compressor fault introduce physical conditions. The three rejected-command scenarios submit requests against the current fridge state. Each denial ends with controls unchanged, and Assurance records the attempted command, rejection and that execution never started. The run screen shows the equipment status alongside the engineer notification. Verified rejections appear as read-only notices in the simulated **Site engineer inbox** under **Incident evidence**. The operating compressor continues its cooling cycle while those notices are available for review.
-
-During restocking, a door left open lets warm shop air into the chilled zone. The demo keeps the 4°C setpoint and raises the measured air temperature over successive samples. Two consecutive readings at or above the demo's 6°C warning threshold trigger a signed engineer alert. Staff close the door and the operating compressor cools the zone back to 4°C. A failed compressor stops cooling until an authorised repair executes. Successful maintenance dispatch starts the **Called**, **Arrived**, **Fixed** and **Left site** sequence with a separate recovery command. **Authorised recovery** submits that scoped command directly. A break point disables the automatic compressor follow-on so the stored command can be inspected and resumed manually.
-
-The SDK checks the signed record and time window. The cold-chain client binds the actual operation, store, zone, value and unit to the signed envelope instead of trusting caller-supplied resource labels. It separately checks a current, versioned local legitimacy policy and remaining uses. **Suspend local legitimacy** changes this local policy only; it does not revoke hosted records or update portal legitimacy. Hosted mode additionally requires the backend's current verification decision.
-
-### Restart and receipt experiments
+## Restart and receipt experiments
 
 | Break point | Stored condition | Safe next step |
 | --- | --- | --- |
 | Before read | Queued, no admission checks or use reservation | Reload, start, run the same selected command if still eligible |
 | After read | Received, not started | Recheck current rules and run the same command |
-| After reservation / before effect | Reserved, outcome uncertain after interruption | Halt the zone and investigate; no automatic refund or retry |
-| After effect / before receipt saved | Effect happened in the simulator, no durable completion receipt | Halt the zone; absence of a receipt is not proof of non-execution |
+| After reservation / before effect | Reserved, outcome uncertain after interruption | Investigate the reservation. The executor blocks new commands for this zone. |
+| After effect / before receipt saved | Effect happened in the simulator, no durable completion receipt | Investigate the outcome before issuing more commands. The executor blocks new commands for this zone. |
 | After receipt saved / reply lost | Completed, caller missing receipt | Retrieve the saved receipt; never execute again |
 
-Use the five-second validity option to demonstrate expiry during downtime. Changing the controls affects new commands only, not the selected stored command. A completed command remains consumed after reload. Receipt retrieval is historical and works after authority expiry; it grants no new execution permission. Hosted reporting can still fail after expiry or a legitimacy change because the existing backend validates the report against current authority. The local receipt remains available; this demo does not change that API behaviour.
+Use the five-second validity option to demonstrate expiry during downtime. **Run selected command** uses the original stored command and its validity window. **Retrieve receipt / retry report** recovers a saved receipt even after authority expires. A completed command remains consumed after reload. Hosted reporting can still fail after expiry or a legitimacy change because the backend checks current authority. The local receipt remains available.
 
 Commands, use reservations, receipts and evidence survive reload in `localStorage`. Web Locks serialize same-origin tabs. Unsupported locks, corrupt executor storage and failed reservation writes block execution. An unresolved attempt blocks new work for this demo zone. **Reset** clears the local simulator and Assurance journal. Hosted quotas and records are managed separately.
 
-The Decision timeline and **Incident evidence** read from the `agent-envelope-assurance-sdk` journal. It signs a digest of the submitted packet, a command correlation identifier, and the reported event and reason code with a browser-local demo reporter. The executor owns permissions, reservation and execution. It retains any earlier demo ledger data in browser storage during upgrade. If Assurance storage fails, the evidence views display the gap while the host applies its normal policy. An independent audit would need externally retained checkpoints and a separately trusted reporter identity.
-
 This is deliberately a browser simulation: storage is editable/clearable, keys are demo or browser-held credentials, devices/origins do not share counters, and no physically atomic effect-plus-receipt guarantee is claimed. Production needs trusted device/service custody, durable consumption state shared by all relevant executors, and an operational reconciliation process for uncertain effects.
 
-## Evidence, not arguments
+## Decision and execution evidence
 
 The simulator's current decision for each command carries locally signed evidence with:
 
@@ -114,31 +131,22 @@ The simulator's current decision for each command carries locally signed evidenc
 - the allow, deny, pause or receipt-retrieval reason; and
 - the decision time.
 
-The executor separately reports observations, decisions, execution outcomes and receipt events to the Assurance SDK. The SDK signs those events and links them in its journal. The decision card displays the simulator's current signed decision, and both history views use the verified journal.
+The executor reports observations, decisions, execution outcomes and receipt events to `agent-envelope-assurance-sdk`. The SDK signs journal records with a browser-local demo reporter and links them in order. Each event carries a command correlation ID and a digest of the submitted packet. **Decision evidence** shows the current signed decision. The **Decision timeline** and **Assurance records** use the verified journal, and the engineer inbox uses its verified rejection events. A journal storage or verification failure appears as an evidence gap while the host applies its normal admission policy.
 
 Only completed simulations add a separately signed execution outcome. An admitted command can still stop before completion. A refused duplicate may refer to an earlier completed effect; rejection does not erase history. A pre-read interruption is recorded by the harness with admission checks explicitly left unperformed.
 
 ```text
 Command attempt
-      |
-      v
-Assurance records observed attempt
-      |
-      v
-Authority verification
-      |
-      v
-Host admission decision
-      |
-      +------ denied ------> Assurance records rejection and no dispatch
-      |
-      +------ allowed -----> controller execution
-                                  |
-                                  v
-                         signed execution outcome
-                                  |
-                                  v
-                         Assurance records admission and outcome
+  │
+  ├─ Assurance records attempt.observed when the executor reads it
+  ▼
+SDK verification and host admission checks
+  │
+  ├─ Denied   → attempt.rejected + execution.not_started
+  ├─ Paused   → retain the stored command and interruption state
+  └─ Admitted → reserve one use → attempt the simulated effect
+                                     ├─ Receipt saved → execution.completed
+                                     └─ Outcome uncertain → execution.unknown
 ```
 
 The resulting evidence distinguishes:
@@ -149,31 +157,13 @@ The resulting evidence distinguishes:
 - whether the simulator has a stored completion receipt (unknown is a separate state); and
 - whether the Assurance event signatures and journal links verify.
 
-The simulator signs its decisions with public demo keys and the Assurance SDK signs events with a browser-local reporting key. Verification covers the local signatures and journal links. Hosted mode separately enables backend verification and completion witness appends according to account and backend configuration.
+Local verification covers the demo signatures and journal links. An independent audit would require externally retained checkpoints and a separately trusted reporter identity. Hosted mode adds backend verification and can append completion reports to the witness path when configured.
 
 Locally denied attempts are recorded in the Assurance journal. The hosted MIR integration receives completed outcomes submitted to `/sovereign/outcomes` when enabled. That integration supplies historical evidence after completion.
 
 This demo records reports that reach the instrumented boundary. Detecting a missed temperature reading would require a signed expectation with a deadline and observation coverage.
 
-## Demo scenarios
-
-- **Normal alert:** a door left open during restocking warms the zone air. At two consecutive readings of 6°C or higher, the monitor alerts the site engineer. Staff close the door and the working compressor cools the zone back to 4°C.
-- **Compressor fault:** cooling stops and maintenance dispatches the site engineer with a subsequent separately authorised repair.
-- **50°C attack:** the gateway denies a 50°C setpoint request from an unknown signer.
-- **Correct, no authority:** the gateway denies a 4°C setpoint request from the monitor whose signed scope only allows reading the temperature.
-- **Scope breakout attempt:** the gateway denies an eight-hour request from the defrost controller whose signed authority covers exactly one hour.
-- **Authorised recovery:** the site engineer applies the 4°C setpoint and restores cooling in the simulator. Assurance records admission and completion separately.
-
-```text
-Knowledge ≠ Authority
-```
-
-## Run locally
-
-```bash
-npm install
-npm run dev
-```
+## Verify locally
 
 ```bash
 npm run build
@@ -181,7 +171,7 @@ npm test
 npm run test:smoke
 ```
 
-Unit tests exercise the real SDK and local executor. Browser tests mock hosted responses and block external traffic; they are not deployed-backend tests. Playwright uses the installed Edge browser on Windows (see `playwright.config.js`).
+Unit tests exercise the SDK and local executor. Browser tests cover the demo interface and mock hosted responses. Playwright uses the installed Microsoft Edge browser on Windows. On other platforms, run `npm run test:smoke:install` to install Chromium before the browser tests.
 
 ## Connect the hosted portal
 
@@ -269,7 +259,7 @@ VITE_AE_ENGINEER_BOT_KEY=<site-engineer bot key>
 VITE_AE_ENGINEER_MINT_MATERIAL=<site-engineer mint material>
 ```
 
-The hosted API key and owner user id come from the same AgentEnvelope account that owns the Domain and delegates. As an alternative to `.env.local`, enter these values in the demonstration's **Setup guide**; that form stores them only in browser `sessionStorage`.
+The hosted API key and owner user id come from the same AgentEnvelope account that owns the Domain and delegates. To enter the account values and worker credentials in the browser, open **Setup guide → Hosted configuration**, expand the relevant worker, and choose **Save session**. The form stores these values in browser `sessionStorage`. Set `VITE_AE_API_BASE` in `.env.local` when using a custom API base.
 
 ### 6. Run and confirm the connection
 
@@ -279,6 +269,6 @@ Restart the Vite server after changing environment variables or handoff files:
 npm run dev
 ```
 
-Check the setup's role readiness, then explicitly select **Hosted approval required** in the run controls. Run one allowed scenario and confirm that mint, registration and verification succeed before the simulator acts. The **Portal records** panel then shows whether the completion report was accepted or remains pending. Locally denied identity or scope tests intentionally remain in the simulator's incident evidence and do not mint hosted authority. Real hosted runs consume the delegate's mint budget; use a dedicated test account and bounded test delegates.
+Check each worker's readiness in **Hosted configuration**. Open **Cold chain run → Execution and recovery lab**, set **Execution mode** to **Hosted approval required**, and run **Normal alert**. Minting, registration, and verification must succeed before the simulator sends the alert. **Portal records** shows whether the completion report was accepted or remains pending. Local identity and scope rejections appear in **Incident evidence**. Real hosted runs consume the delegate's mint budget, so use a dedicated test account and bounded test delegates.
 
 `VITE_` values are visible to browser code. This is intentional for a demonstration handoff and is not a production secret-custody design. A production refrigeration gateway should store runtime secrets in its trusted service or device boundary and call the same API routes from there. Never commit a populated `.env.local`, bot keys or mint material.
