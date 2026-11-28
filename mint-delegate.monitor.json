@@ -1,11 +1,11 @@
 {
   "type": "agentenvelope.mintDelegate",
   "version": 1,
-  "delegateId": "ae-delegate-e66c0afd9ccd3ede",
+  "delegateId": "ae-delegate-5928138b7aea1637",
   "legitimacyRef": {
-    "legitimacyId": "ae-legit-ba1f2d262f8d7d33",
+    "legitimacyId": "ae-legit-d7efef43261e4cf9",
     "stateVersion": 1,
-    "stateHash": "0xb42f870e497801fc9b54ad38d6b7cbdb8d7b1778cd297e349656bbec2ef43a93",
+    "stateHash": "0x0585ac243abb77fb141f4fc8f33c3863571f0a5e840f49fd5ba4ca5ab7edff4a",
     "policyId": "manual-approval",
     "required": true
   },
@@ -23,16 +23,16 @@
   "botPolicy": "any-signed-bot",
   "actionIndexPolicy": {
     "min": 0,
-    "max": 1000
+    "max": 99
   },
-  "maxMints": 500,
+  "maxMints": 1000,
   "maxUsesPerAction": 1,
   "timeWindow": {
-    "notBefore": 1792000902793,
-    "notAfter": 1824137940000
+    "notBefore": 1795857980620,
+    "notAfter": 1827998700000
   },
-  "nonce": "0x4d87126fc58ef05d24db95d180966304d1072d7e3b1b278ea1dd3026b34199af",
-  "issuedAt": "2026-10-14T18:01:42.793Z",
+  "nonce": "0xdb65e180640f4adb00c83e3fc3cf0d3869b4e0b5247389dae303e7a8b2680dcf",
+  "issuedAt": "2026-11-28T09:26:20.620Z",
   "domainSummary": {
     "domainInfo": {
       "type": "agentenvelope.domainInfo",
@@ -45,7 +45,7 @@
     "domainHash": "0xb64da23f016d10b94b58f4e8582cae09d1d1ff23aeacac4700e2bb777bd84f99",
     "domainAddress": "0xcd16842a7260e0245a0e6e0f200741057ccd2b50",
     "domainFingerprint": "ae-domain-f0bc061967a98da1",
-    "createdAt": "2026-10-14T17:58:56.819Z"
+    "createdAt": "2026-11-28T09:25:34.541Z"
   },
-  "issuerSignature": "0xa6041d70ad5de768543a5219f830b5f1e38ad3d17fc50aa299168fbf8cdba17c0e502c8e18ed876b70cf7fd84a61d5818a2e51268c060a64545ebd7f2ae7c0d41b"
+  "issuerSignature": "0xf0abe0c41d34b70ea7be7251baa60fbfc59a7b46683c35e2c583fc1954a7480575dd9428293a7d874f1a7fca48e3e8f27ce8f58e9fb6d71e4b017c5ccbbefc491b"
 }
