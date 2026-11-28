@@ -177,6 +177,8 @@ Unit tests exercise the SDK and local executor. Browser tests cover the demo int
 
 The hosted path uses a portal Vault, one cold-chain Domain and three bounded runtime delegates. The Vault root and Domain seed never enter this repository.
 
+If setup reports `delegateId is invalid` after upgrading to SDK 1.4.8, reuse your existing Domain and reissue the affected delegate under **Authority → Manage agent authority → Add delegate**. Replace its handoff JSON and local mint material as described below. Offline mode uses the simulator’s own authorities.
+
 ### 1. Create or open your Vault
 
 1. Sign in to [AgentEnvelope](https://agentenvelope.io/) and open **Dashboard**.

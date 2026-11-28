@@ -95,8 +95,15 @@ function validateRoleOnce(role) {
       throw new Error(`${role.label}: replace mint-delegate.${role.id}.json with the portal handoff JSON.`);
     }
     const delegate = stripDelegateMetadata(role.delegate);
-    const check = verifyMintDelegate(delegate, delegate.issuerAddress);
-    if (!check.valid) throw new Error(`${role.label} delegate failed local verification: ${check.reason}`);
+    const domain = role.delegate.domainSummary;
+    if (canonicalJSON(domain.domainInfo) !== domain.canonicalDomainInfo ||
+        contentHash(domain.canonicalDomainInfo) !== delegate.domainHash || domain.domainHash !== delegate.domainHash) {
+      throw new Error(`${role.label}: the handoff domain does not match the signed delegate.`);
+    }
+    const check = verifyMintDelegate(delegate, domain.domainAddress);
+    if (!check.valid) {
+      throw new Error(`${role.label} delegate failed local verification: ${check.reason}. Reissue it in the portal and replace mint-delegate.${role.id}.json with Copy handoff JSON.`);
+    }
     for (const operation of role.operations) {
       if (!delegate.allowedOperations?.includes(operation)) {
         throw new Error(`${role.label} delegate must allow ${operation}.`);
@@ -301,7 +308,9 @@ async function admitHostedCommand(config, context, checkpoint) {
     context.registration = await hostedJson("/sovereign/agents/register-delegated", config.apiKey, {
       record: packet.record, request, delegateId: delegate.delegateId,
     });
-    if (context.registration?.accepted !== true) throw new Error("Hosted registration was not accepted.");
+    if (context.registration?.accepted !== true || context.registration.recordId !== packet.record.recordId) {
+      throw new Error("Hosted registration did not confirm this record.");
+    }
     context.registered = true;
     checkpoint(context);
   }
@@ -313,6 +322,9 @@ async function admitHostedCommand(config, context, checkpoint) {
     correlationId: context.correlationId,
   });
   if (context.report?.valid !== true) throw new Error(context.report?.reason || "Hosted verification denied the action.");
+  if (context.report.recordId !== packet.record.recordId || context.report.actionEnvelopeHash !== packet.record.actionEnvelopeHash) {
+    throw new Error("Hosted verification did not confirm this record and envelope.");
+  }
   checkpoint(context);
   return context;
 }

@@ -1,4 +1,33 @@
 import { expect, test } from "@playwright/test";
+import { randomBytes } from "node:crypto";
+import { buildMintDelegate, canonicalJSON, contentHash, seedAddress } from "agent-envelope-sdk";
+
+// Supply signed test handoffs only to the browser exercising the mocked portal.
+async function installTestHandoffs(page) {
+  const domainSeed = randomBytes(32);
+  const domainInfo = { type: "agentenvelope.domainInfo", version: 1, namespace: "cold-chain", domainId: "refrigeration-control", kind: "infrastructure" };
+  const canonicalDomainInfo = canonicalJSON(domainInfo);
+  const domainHash = contentHash(canonicalDomainInfo);
+  const domainSummary = { domainInfo, canonicalDomainInfo, domainHash, domainAddress: seedAddress(domainSeed) };
+  const zone = ["store:184", "zone:chilled-03"];
+  const roles = {
+    monitor: { allowedOperations: ["alert_engineer", "read_temperature"], allowedResources: zone },
+    dispatch: { allowedOperations: ["dispatch_contractor"], allowedResources: ["contractor:approved-refrigeration", ...zone] },
+    engineer: { allowedOperations: ["restore_safe_temperature", "run_scheduled_defrost"], allowedResources: ["setpoint:4c", "duration:1h", ...zone] },
+  };
+  const now = Date.now();
+  for (const [role, scope] of Object.entries(roles)) {
+    const delegate = buildMintDelegate(Uint8Array.from(domainSeed), {
+      ...scope, domainHash, botPolicy: "any-signed-bot", legitimacyRef: { required: true, legitimacyId: `test-${role}` },
+      actionIndexPolicy: { min: 0, max: 1000 }, maxMints: 500, maxUsesPerAction: 1,
+      timeWindow: { notBefore: now - 1000, notAfter: now + 3_600_000 }, issuedAt: new Date(now).toISOString(),
+      nonce: "0x" + randomBytes(32).toString("hex"),
+    });
+    await page.route(`**/mint-delegate.${role}.json*`, route => route.fulfill({
+      contentType: "text/javascript", body: "export default " + JSON.stringify({ ...delegate, domainSummary }),
+    }));
+  }
+}
 
 // Never contact live hosted services, even if local .env credentials exist.
 test.beforeEach(async ({ context }) => {
@@ -208,6 +237,7 @@ test("keeps direct engineer recovery last and shows the completed recovery", asy
 });
 
 test("exposes the optional portal handoff without blocking the local demo", async ({ page }) => {
+  await installTestHandoffs(page);
   const errors = [];
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
@@ -252,6 +282,7 @@ test("the authority sidebar opens one panel and its flow links to the scopes", a
 });
 
 async function configureHosted(page, respond) {
+  await installTestHandoffs(page);
   const seed = "0x" + "11".repeat(32);
   await page.addInitScript(({ seed }) => {
     window.sessionStorage.setItem("agentenvelope:cold-chain-hosted:v1", JSON.stringify({
@@ -279,8 +310,8 @@ async function successfulResponse(route) {
   const body = route.request().postDataJSON();
   const path = new URL(route.request().url()).pathname;
   const result = path.endsWith("/mint") ? { valid: true, delegateId: body.delegate.delegateId, requestId: body.request.requestId }
-    : path.endsWith("/register-delegated") ? { accepted: true, delegated: true }
-    : path.endsWith("/verify") ? { valid: true }
+    : path.endsWith("/register-delegated") ? { accepted: true, delegated: true, recordId: body.record.recordId }
+    : path.endsWith("/verify") ? { valid: true, recordId: body.recordId, actionEnvelopeHash: body.expectedActionEnvelopeHash }
     : { accepted: true };
   await route.fulfill({ json: { statusCode: path.endsWith("/register-delegated") ? 201 : 200, body: JSON.stringify(result) } });
 }
@@ -317,6 +348,20 @@ for (const rejectedStage of ["mint", "register-delegated", "verify"]) {
     expect(await effectCount(page)).toBe(0);
     await expect(page.locator(".temperature-stack > strong")).toHaveText("4.0°C");
     expect(outcomes).toBe(0);
+  });
+}
+
+for (const stage of ["register-delegated", "verify"]) {
+  test(`hosted ${stage} confirmation for a different record prevents execution`, async ({ page }) => {
+    await configureHosted(page, route => {
+      if (new URL(route.request().url()).pathname.endsWith("/" + stage)) {
+        return route.fulfill({ json: { accepted: true, valid: true, recordId: "other-record", actionEnvelopeHash: route.request().postDataJSON().expectedActionEnvelopeHash } });
+      }
+      return successfulResponse(route);
+    });
+    await page.getByRole("button", { name: /Normal alert/i }).click();
+    await expect(page.locator(".decision-panel")).toContainText("did not confirm this record");
+    expect(await effectCount(page)).toBe(0);
   });
 }
 
