@@ -212,7 +212,7 @@ test("remains usable on a phone-sized viewport with toggleable sidebar panels", 
   await expect(page.getByRole("button", { name: /Normal alert/i })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Awaiting command" })).toBeVisible();
   const rightPanel = page.locator(".right-panel");
-  await expect(rightPanel.locator(".decision-panel + details.execution-controls")).toHaveCount(1);
+  await expect(page.locator(".left-panel > details.execution-controls:first-child + .scenario-panel")).toBeVisible();
   const lab = sidebarSummary(page, "Execution and recovery lab");
   await expect(page.getByLabel("Break point")).toBeHidden();
   await lab.press("Enter");

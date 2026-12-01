@@ -420,6 +420,8 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
   return (
     <section className="workspace">
       <aside className="side-panel left-panel">
+        <ExecutionControls controls={controls} busy={phase === "verifying" || phase === "restocking"} running={running} />
+        {controls.clientError && <p className="panel sidebar-alert" role="alert">{controls.clientError}</p>}
         <section className="panel scenario-panel">
           <PanelHeading icon={AlertTriangle} eyebrow="Incident feed" title="Try an operational event" />
           <div className="scenario-list">
@@ -458,8 +460,6 @@ function RunWorkspace({ scenario, scenarioId, result, assurance, running, temper
 
       <aside className="side-panel right-panel">
         <DecisionPanel result={result} phase={phase} />
-        <ExecutionControls controls={controls} busy={phase === "verifying" || phase === "restocking"} running={running} />
-        {controls.clientError && <p className="panel sidebar-alert" role="alert">{controls.clientError}</p>}
         <ChecksPanel result={result} phase={phase} />
         <EvidenceCard result={result} />
         <HostedRecordsPanel hosted={hosted} />

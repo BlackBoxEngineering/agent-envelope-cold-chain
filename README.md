@@ -13,7 +13,7 @@ Open the local URL Vite prints, choose **Start system**, then select an event in
 
 ## Explore the demo
 
-- **Cold chain run** shows command admission, live refrigeration status, engineer activity, and the decision timeline. Expand **Execution and recovery lab** below the decision to change modes, interrupt a command, or retrieve a receipt. **Command details**, **Authority checks**, **Decision evidence**, and **Portal records** show more detail on demand.
+- **Cold chain run** shows command admission, live refrigeration status, engineer activity, and the decision timeline. Expand **Execution and recovery lab** above the **Incident feed** in the left sidebar to choose offline or hosted mode, interrupt a command, or retrieve a receipt. **Command details**, **Authority checks**, **Decision evidence**, and **Portal records** show more detail on demand.
 - **Authority map** has separate panels for the refrigeration domain, the five authority templates, and the authority path. The diagram follows authority from the local Vault through the gateway to the refrigeration controller.
 - **Incident evidence** opens on **Assurance records**. After a verified rejection, **Site engineer inbox** is also available in the sidebar. **View engineer log notice** on the run screen opens that inbox directly. **Evidence boundaries** describes what the local journal and optional hosted path cover.
 - **Setup guide** has separate panels for the command boundary, the setup steps, and optional **Hosted configuration**.

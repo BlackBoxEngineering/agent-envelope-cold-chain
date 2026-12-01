@@ -364,7 +364,7 @@ footer { min-height: 42px; border-top: 1px solid var(--line); color: var(--muted
   .view-switch button { flex: 1 0 auto; justify-content: center; }
   .workspace { grid-template-columns: 250px 1fr; }
   .right-panel { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
-  .right-panel > :is(.decision-panel, .execution-controls, .sidebar-alert) { grid-column: 1 / -1; }
+  .right-panel > .decision-panel { grid-column: 1 / -1; }
   .plant-grid { grid-template-columns: 110px 1fr; }
   .controller-rack { grid-column: 1 / -1; }
 }
