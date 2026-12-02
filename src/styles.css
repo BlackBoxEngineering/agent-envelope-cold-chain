@@ -316,6 +316,8 @@ dd { margin: 0; text-align: right; font-size: 10px; color: #e7f5f5; }
 .hosted-setup-heading p { color: var(--muted); max-width: 720px; margin: 0; font-size: 10px; line-height: 1.65; }
 .hosted-setup-heading a { flex: 0 0 auto; border: 1px solid rgba(242,184,91,.3); border-radius: var(--control-radius); color: var(--gold-light); text-decoration: none; padding: 10px 13px; font-size: 10px; }
 .hosted-setup-heading a:hover { background: rgba(242,184,91,.09); }
+.hosted-setup-guide { margin: 0; padding: 18px 22px 0; color: var(--muted); font-size: 11px; line-height: 1.65; }
+.hosted-setup-guide a, footer a { color: var(--gold-light); text-decoration: underline; text-underline-offset: 3px; }
 .hosted-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 18px 22px; }
 .hosted-config-grid label { display: grid; gap: 7px; }
 .hosted-config-grid label > span { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; }
@@ -342,7 +344,7 @@ dd { margin: 0; text-align: right; font-size: 10px; color: #e7f5f5; }
 .hosted-setup-footer button.primary { border-color: transparent; background: var(--gold); color: #07080b; font-weight: 800; }
 .hosted-setup-footer button.primary:hover { background: var(--gold-light); }
 
-footer { min-height: 42px; border-top: 1px solid var(--line); color: var(--muted); font-size: 9px; padding: 12px 20px; display: flex; justify-content: center; align-items: center; gap: 9px; }
+footer { min-height: 42px; border-top: 1px solid var(--line); color: var(--muted); font-size: 9px; padding: 12px 20px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 9px; }
 .footer-separator { color: var(--gold); }
 
 .execution-controls p, .execution-controls small { color: var(--muted); font-size: 11px; line-height: 1.6; }

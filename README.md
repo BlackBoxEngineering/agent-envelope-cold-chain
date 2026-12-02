@@ -177,7 +177,7 @@ Unit tests exercise the SDK and local executor. Browser tests cover the demo int
 
 The hosted path uses a portal Vault, one cold-chain Domain and three bounded runtime delegates. The Vault root and Domain seed never enter this repository.
 
-If setup reports `delegateId is invalid` after upgrading to SDK 1.4.8, reuse your existing Domain and reissue the affected delegate under **Authority → Manage agent authority → Add delegate**. Replace its handoff JSON and local mint material as described below. Offline mode uses the simulator’s own authorities.
+If setup reports `delegateId is invalid` after upgrading to SDK 1.4.8, reuse your existing Domain and reissue the affected delegate under **Workspace → Agents → Add delegate**. Replace its handoff JSON and local mint material as described below. Offline mode uses the simulator’s own authorities.
 
 ### 1. Create or open your Vault
 
@@ -202,7 +202,7 @@ This produces the authority branch used by every runtime in the demonstration. O
 
 ### 3. Create the runtime delegates
 
-Open **Workspace -> Agent Authority**, select the `cold-chain / refrigeration-control / infrastructure` Domain, and choose **Add delegate**. Create all three delegates with the following common settings:
+Open **Workspace → Agents**, select the `cold-chain / refrigeration-control / infrastructure` Domain, and choose **Add delegate**. Create all three delegates with the following common settings:
 
 | Setting | Value |
 | --- | --- |

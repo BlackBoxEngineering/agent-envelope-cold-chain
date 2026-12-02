@@ -316,6 +316,7 @@ function App() {
       )}
       <footer>
         <span>AgentEnvelope Cold Chain</span>
+        <a href="https://agentenvelope.io" target="_blank" rel="noreferrer">agentenvelope.io</a>
         <span className="footer-separator">•</span>
         <span>SDK authority checks + client execution policy · simulated equipment</span>
       </footer>
@@ -1026,8 +1027,9 @@ function HostedSetup({ hostedConfig, hostedState, hostedRoles, onHostedChange, o
     <section className="hosted-setup">
       <div className="hosted-setup-heading">
         <div><span>Optional hosted demonstration</span><h2>Connect portal-created agents</h2><p>Offline mode is the default even with credentials configured. Select Hosted approval explicitly in the run controls to require online admission before execution. Credentials entered here are kept only for this browser session.</p></div>
-        <a href="https://agentenvelope.io/agents" target="_blank" rel="noreferrer">Open Agent Authority</a>
+        <a href="https://agentenvelope.io/agents" target="_blank" rel="noreferrer">Open portal agents</a>
       </div>
+      <p className="hosted-setup-guide">First time connecting? Follow the <a href="https://github.com/BlackBoxEngineering/agent-envelope-cold-chain/blob/main/README.md#connect-the-hosted-portal" target="_blank" rel="noreferrer">portal setup guide</a> to create your Vault, cold-chain Domain and three runtime delegates, then configure their handoffs and credentials here.</p>
       <div className="hosted-config-grid">
         <label><span>API key</span><input type="password" value={hostedConfig.apiKey} onChange={(event) => onHostedChange({ apiKey: event.target.value })} placeholder="VITE_AE_API_KEY" /></label>
         <label><span>Owner user id</span><input value={hostedConfig.ownerUserId} onChange={(event) => onHostedChange({ ownerUserId: event.target.value })} placeholder="VITE_AE_OWNER_USER_ID" /></label>
